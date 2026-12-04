@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { ActivityIndicator, useColorScheme, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { LanguageProvider } from '@/context/LanguageContext';
 import { LedgerProvider } from '@/context/LedgerContext';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -35,8 +36,15 @@ function RootNavigator() {
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="party/[id]" />
       <Stack.Screen name="party/add" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="site/[id]" />
+      <Stack.Screen name="site/add" options={{ presentation: 'modal' }} />
       <Stack.Screen name="transaction/add" options={{ presentation: 'modal' }} />
       <Stack.Screen name="products/index" />
+      <Stack.Screen name="reports/date-summary" />
+      <Stack.Screen name="reports/pending-collections" />
+      <Stack.Screen name="reports/pending-payments" />
+      <Stack.Screen name="reports/site-bills" />
+      <Stack.Screen name="reports/recent-entries" />
       <Stack.Screen name="data-management/export" />
       <Stack.Screen name="data-management/import" />
       <Stack.Screen name="data-management/backup" />
@@ -53,12 +61,14 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AuthProvider>
-        <LedgerProvider>
-          <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-          <RootNavigator />
-        </LedgerProvider>
-      </AuthProvider>
+      <LanguageProvider>
+        <AuthProvider>
+          <LedgerProvider>
+            <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+            <RootNavigator />
+          </LedgerProvider>
+        </AuthProvider>
+      </LanguageProvider>
     </ThemeProvider>
   );
 }

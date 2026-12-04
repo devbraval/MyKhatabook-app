@@ -2,9 +2,10 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Radius, Spacing } from '@/constants/theme';
+import { useLanguage } from '@/context/LanguageContext';
 import { useTheme } from '@/hooks/use-theme';
 import { Party } from '@/types/khatabook';
-import { formatCurrency, formatRelativeTime, getInitials } from '@/utils/format';
+import { formatCurrency, getInitials } from '@/utils/format';
 
 interface PartyCardProps {
   party: Party;
@@ -14,19 +15,20 @@ interface PartyCardProps {
 
 export function PartyCard({ party, balance, onPress }: PartyCardProps) {
   const theme = useTheme();
+  const { t } = useLanguage();
   const isSupplier = party.type === 'supplier';
 
   const statusText = isSupplier
     ? balance > 0
-      ? 'Total Paid'
+      ? t('advancePaid')
       : balance < 0
-        ? "You'll Give"
-        : 'No Payments'
+        ? t('youllGive')
+        : t('settled')
     : balance > 0
-      ? "You'll Get"
+      ? t('youllGet')
       : balance < 0
-        ? "You'll Give"
-        : 'Settled';
+        ? t('youllGive')
+        : t('settled');
 
   const amountColor = isSupplier
     ? balance > 0
@@ -68,20 +70,21 @@ export function PartyCard({ party, balance, onPress }: PartyCardProps) {
               { backgroundColor: theme.backgroundElement },
             ]}>
             <Text style={[styles.badgeText, { color: theme.textSecondary }]}>
-              {isSupplier ? 'Supplier' : 'Customer'}
+              {isSupplier ? t('supplierLabel') : t('customerLabel')}
             </Text>
           </View>
-          <Text style={[styles.updatedText, { color: theme.textSecondary }]}>
-            {formatRelativeTime(party.updatedAt)}
-          </Text>
         </View>
       </View>
 
       <View style={styles.amountCol}>
-        <Text style={[styles.amount, { color: amountColor }]}>
+        <Text
+          style={[styles.amount, { color: amountColor }]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}>
           {formatCurrency(balance)}
         </Text>
-        <Text style={[styles.statusText, { color: amountColor }]}>
+        <Text style={[styles.statusText, { color: amountColor }]} numberOfLines={1}>
           {statusText}
         </Text>
       </View>
@@ -111,6 +114,7 @@ const styles = StyleSheet.create({
   },
   info: {
     flex: 1,
+    minWidth: 0,
     gap: 4,
   },
   name: {
@@ -120,7 +124,8 @@ const styles = StyleSheet.create({
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    flexWrap: 'wrap',
+    gap: 6,
   },
   badge: {
     paddingHorizontal: 8,
@@ -131,11 +136,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
-  updatedText: {
-    fontSize: 12,
-  },
   amountCol: {
     alignItems: 'flex-end',
+    flexShrink: 0,
+    maxWidth: '40%',
     gap: 2,
   },
   amount: {

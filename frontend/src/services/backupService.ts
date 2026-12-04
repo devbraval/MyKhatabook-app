@@ -5,9 +5,15 @@ import {
   buildCustomersCsv,
   buildPaymentsCsv,
   buildProductsCsv,
+  buildSiteEntriesCsv,
+  buildSitesCsv,
   buildTransactionsCsv,
 } from '@/services/exportService';
-import { shareOrDownloadFile } from '@/services/fileSharing';
+import {
+  readBillAttachmentBytes,
+  restoreBillAttachmentFile,
+  shareOrDownloadFile,
+} from '@/services/fileSharing';
 import {
   getReservedIds,
   getUserSnapshot,
@@ -23,12 +29,26 @@ import { BackupManifest, UserProfile } from '@/types/khatabook';
 import { generateId } from '@/utils/crypto';
 import { computeSummaryTotals } from '@/utils/ledgerAnalytics';
 
+export interface BundledAttachmentInput {
+  zipPath: string;
+  bytes: Uint8Array;
+}
+
+export interface PreviewAttachmentEntry {
+  bytes: Uint8Array;
+  name: string;
+  mimeType: string;
+}
+
 export interface BackupPreviewResult {
   manifest: BackupManifest;
   customers: CsvImportPreview;
+  sites: CsvImportPreview;
   transactions: CsvImportPreview;
+  siteEntries: CsvImportPreview;
   payments: CsvImportPreview;
   products: CsvImportPreview;
+  attachments: Record<string, PreviewAttachmentEntry>;
   totalToImport: number;
   totalSkippedDuplicates: number;
   totalErrors: number;
@@ -37,7 +57,9 @@ export interface BackupPreviewResult {
 export interface RestoreBackupResult {
   imported: {
     customers: number;
+    sites: number;
     transactions: number;
+    siteEntries: number;
     payments: number;
     products: number;
   };
@@ -55,38 +77,104 @@ function slugifyName(name: string): string {
   );
 }
 
+function makeEmptyPreview(
+  entityType: CsvImportPreview['entityType']
+): CsvImportPreview {
+  return {
+    entityType,
+    totalRows: 0,
+    validCount: 0,
+    duplicateCount: 0,
+    errorCount: 0,
+    autoCreateParties: [],
+    partiesToInsert: [],
+    transactionsToInsert: [],
+    paymentsToInsert: [],
+    productsToInsert: [],
+    sitesToInsert: [],
+    siteEntriesToInsert: [],
+    partyIdRemap: {},
+    siteIdRemap: {},
+    transactionIdRemap: {},
+    errors: [],
+    sampleLabels: [],
+  };
+}
+
+function isSafeAttachmentZipPath(path: string): boolean {
+  return (
+    path.startsWith('attachments/') &&
+    !path.includes('..') &&
+    path.length > 'attachments/'.length
+  );
+}
+
 export async function createBackupZipBytes(
   user: UserProfile,
-  snapshot: ExistingLedgerSnapshot
+  snapshot: ExistingLedgerSnapshot,
+  attachmentsByUri: Record<string, BundledAttachmentInput> = {}
 ): Promise<{ filename: string; bytes: Uint8Array; manifest: BackupManifest }> {
+  const sites = snapshot.sites ?? [];
+  const siteEntries = snapshot.siteEntries ?? [];
   const { balanceByParty } = computeSummaryTotals(
     snapshot.parties,
     snapshot.transactions
   );
 
+  const attachmentPathsByUri: Record<string, string> = {};
+  const uniqueZipPaths = new Set<string>();
+  const zip = new JSZip();
+
+  for (const [uri, entry] of Object.entries(attachmentsByUri)) {
+    if (entry.zipPath && isSafeAttachmentZipPath(entry.zipPath)) {
+      attachmentPathsByUri[uri] = entry.zipPath;
+      if (!uniqueZipPaths.has(entry.zipPath)) {
+        uniqueZipPaths.add(entry.zipPath);
+        zip.file(entry.zipPath, entry.bytes);
+      }
+    }
+  }
+
   const manifest: BackupManifest = {
     app: 'MyKhata',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     businessName: user.businessName,
     ownerName: user.name,
     counts: {
       customers: snapshot.parties.length,
+      sites: sites.length,
       transactions: snapshot.transactions.length,
+      siteEntries: siteEntries.length,
       payments: snapshot.payments.length,
       products: snapshot.products.length,
+      attachments: uniqueZipPaths.size,
     },
   };
 
-  const zip = new JSZip();
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
   zip.file(
     'customers.csv',
     buildCustomersCsv(snapshot.parties, balanceByParty)
   );
+  zip.file('sites.csv', buildSitesCsv(sites, snapshot.parties));
   zip.file(
     'transactions.csv',
-    buildTransactionsCsv(snapshot.transactions, snapshot.parties)
+    buildTransactionsCsv(
+      snapshot.transactions,
+      snapshot.parties,
+      sites,
+      attachmentPathsByUri
+    )
+  );
+  zip.file(
+    'site_entries.csv',
+    buildSiteEntriesCsv(
+      siteEntries,
+      sites,
+      snapshot.parties,
+      attachmentPathsByUri
+    )
   );
   zip.file('payments.csv', buildPaymentsCsv(snapshot.payments));
   zip.file('products.csv', buildProductsCsv(snapshot.products));
@@ -106,9 +194,44 @@ export async function exportCompleteBackup(
   user: UserProfile
 ): Promise<{ filename: string; uri: string; manifest: BackupManifest }> {
   const snapshot = await getUserSnapshot(user.id);
+  const attachmentsByUri: Record<string, BundledAttachmentInput> = {};
+
+  const attachmentSources: { uri: string; name: string }[] = [];
+  for (const tx of snapshot.transactions) {
+    if (tx.billUri) {
+      attachmentSources.push({
+        uri: tx.billUri,
+        name: tx.billName || 'bill',
+      });
+    }
+  }
+  for (const entry of snapshot.siteEntries ?? []) {
+    if (entry.billUri) {
+      attachmentSources.push({
+        uri: entry.billUri,
+        name: entry.billName || 'bill',
+      });
+    }
+  }
+
+  let attIndex = 0;
+  for (const src of attachmentSources) {
+    if (attachmentsByUri[src.uri]) continue;
+    const bytes = await readBillAttachmentBytes(src.uri);
+    if (!bytes || bytes.length === 0) continue;
+    attIndex += 1;
+    const safeName =
+      src.name.replace(/[^a-zA-Z0-9._-]/g, '_') || `bill-${attIndex}`;
+    attachmentsByUri[src.uri] = {
+      zipPath: `attachments/${attIndex}-${safeName}`,
+      bytes,
+    };
+  }
+
   const { filename, bytes, manifest } = await createBackupZipBytes(
     user,
-    snapshot
+    snapshot,
+    attachmentsByUri
   );
 
   const uri = await shareOrDownloadFile({
@@ -156,6 +279,8 @@ export async function parseAndValidateBackupZip(params: {
   const transactionsFile = zip.file('transactions.csv');
   const paymentsFile = zip.file('payments.csv');
   const productsFile = zip.file('products.csv');
+  const sitesFile = zip.file('sites.csv');
+  const siteEntriesFile = zip.file('site_entries.csv');
 
   if (!customersFile || !transactionsFile || !paymentsFile || !productsFile) {
     throw new Error(
@@ -163,13 +288,21 @@ export async function parseAndValidateBackupZip(params: {
     );
   }
 
-  const [customersCsv, transactionsCsv, paymentsCsv, productsCsv] =
-    await Promise.all([
-      customersFile.async('string'),
-      transactionsFile.async('string'),
-      paymentsFile.async('string'),
-      productsFile.async('string'),
-    ]);
+  const [
+    customersCsv,
+    transactionsCsv,
+    paymentsCsv,
+    productsCsv,
+    sitesCsv,
+    siteEntriesCsv,
+  ] = await Promise.all([
+    customersFile.async('string'),
+    transactionsFile.async('string'),
+    paymentsFile.async('string'),
+    productsFile.async('string'),
+    sitesFile ? sitesFile.async('string') : Promise.resolve(''),
+    siteEntriesFile ? siteEntriesFile.async('string') : Promise.resolve(''),
+  ]);
 
   const customersPreview = previewCsvImport({
     csvText: customersCsv,
@@ -180,11 +313,33 @@ export async function parseAndValidateBackupZip(params: {
     allowEmptyRows: true,
   });
 
-  // Include newly staged customers so transaction validation maps relationships cleanly
   const augmentedParties = [
     ...existing.parties,
     ...customersPreview.partiesToInsert.map((p) => ({
       ...p,
+      userId: undefined,
+    })),
+  ];
+
+  const sitesPreview = sitesCsv.trim()
+    ? previewCsvImport({
+        csvText: sitesCsv,
+        existing: {
+          ...existing,
+          parties: augmentedParties,
+        },
+        forcedType: 'sites',
+        idGenerator,
+        reservedIds,
+        partyIdRemap: customersPreview.partyIdRemap,
+        allowEmptyRows: true,
+      })
+    : makeEmptyPreview('sites');
+
+  const augmentedSites = [
+    ...(existing.sites ?? []),
+    ...sitesPreview.sitesToInsert.map((s) => ({
+      ...s,
       userId: undefined,
     })),
   ];
@@ -194,13 +349,46 @@ export async function parseAndValidateBackupZip(params: {
     existing: {
       ...existing,
       parties: augmentedParties,
+      sites: augmentedSites,
     },
     forcedType: 'transactions',
     idGenerator,
     reservedIds,
     partyIdRemap: customersPreview.partyIdRemap,
+    siteIdRemap: sitesPreview.siteIdRemap,
     allowEmptyRows: true,
   });
+
+  const partiesAfterTx = [
+    ...augmentedParties,
+    ...transactionsPreview.autoCreateParties.map((p) => ({
+      ...p,
+      userId: undefined,
+    })),
+  ];
+
+  const mergedPartyRemap = {
+    ...customersPreview.partyIdRemap,
+    ...transactionsPreview.partyIdRemap,
+  };
+
+  const siteEntriesPreview = siteEntriesCsv.trim()
+    ? previewCsvImport({
+        csvText: siteEntriesCsv,
+        existing: {
+          ...existing,
+          parties: partiesAfterTx,
+          sites: augmentedSites,
+        },
+        forcedType: 'site_entries',
+        idGenerator,
+        reservedIds,
+        partyIdRemap: mergedPartyRemap,
+        siteIdRemap: sitesPreview.siteIdRemap,
+        transactionIdRemap: transactionsPreview.transactionIdRemap,
+        allowEmptyRows: true,
+      })
+    : makeEmptyPreview('site_entries');
 
   const paymentsPreview = previewCsvImport({
     csvText: paymentsCsv,
@@ -220,25 +408,72 @@ export async function parseAndValidateBackupZip(params: {
     allowEmptyRows: true,
   });
 
+  // Extract bundled bill attachments referenced by records to insert
+  const attachments: Record<string, PreviewAttachmentEntry> = {};
+  const attachmentRefs: { path: string; name: string; mime: string }[] = [];
+  for (const tx of transactionsPreview.transactionsToInsert) {
+    if (tx.attachmentPath && isSafeAttachmentZipPath(tx.attachmentPath)) {
+      attachmentRefs.push({
+        path: tx.attachmentPath,
+        name: tx.billName || 'bill',
+        mime: tx.billMime || 'application/octet-stream',
+      });
+    }
+  }
+  for (const entry of siteEntriesPreview.siteEntriesToInsert) {
+    if (entry.attachmentPath && isSafeAttachmentZipPath(entry.attachmentPath)) {
+      attachmentRefs.push({
+        path: entry.attachmentPath,
+        name: entry.billName || 'bill',
+        mime: entry.billMime || 'application/octet-stream',
+      });
+    }
+  }
+
+  for (const ref of attachmentRefs) {
+    if (attachments[ref.path]) continue;
+    const entry = zip.file(ref.path);
+    if (!entry) continue;
+    try {
+      const bytes = await entry.async('uint8array');
+      attachments[ref.path] = {
+        bytes,
+        name: ref.name,
+        mimeType: ref.mime,
+      };
+    } catch {
+      // Skip unreadable attachment gracefully so DB restore never blocks
+    }
+  }
+
   return {
     manifest,
     customers: customersPreview,
+    sites: sitesPreview,
     transactions: transactionsPreview,
+    siteEntries: siteEntriesPreview,
     payments: paymentsPreview,
     products: productsPreview,
+    attachments,
     totalToImport:
       customersPreview.validCount +
+      sitesPreview.validCount +
       transactionsPreview.validCount +
+      siteEntriesPreview.validCount +
       paymentsPreview.validCount +
       productsPreview.validCount,
     totalSkippedDuplicates:
       customersPreview.duplicateCount +
+      sitesPreview.duplicateCount +
       transactionsPreview.duplicateCount +
+      siteEntriesPreview.duplicateCount +
       paymentsPreview.duplicateCount +
       productsPreview.duplicateCount,
     totalErrors:
       customersPreview.errorCount +
+      sitesPreview.errorCount +
       transactionsPreview.errorCount +
+      siteEntriesPreview.errorCount +
       paymentsPreview.errorCount +
       productsPreview.errorCount,
   };
@@ -264,20 +499,43 @@ export async function restoreBackupForUser(
   userId: string,
   preview: BackupPreviewResult
 ): Promise<RestoreBackupResult> {
+  const restoredAttachmentUris: Record<string, string> = {};
+  for (const [zipPath, att] of Object.entries(preview.attachments ?? {})) {
+    try {
+      restoredAttachmentUris[zipPath] = await restoreBillAttachmentFile({
+        bytes: att.bytes,
+        name: att.name,
+        mimeType: att.mimeType,
+      });
+    } catch {
+      // Non-fatal: record still restores cleanly without crashing
+    }
+  }
+
   const db = await getDatabase();
 
   let importedCustomers = 0;
+  let importedSites = 0;
   let importedTransactions = 0;
+  let importedSiteEntries = 0;
   let importedPayments = 0;
   let importedProducts = 0;
 
-  // Atomic SQLite transaction: automatically rolls back everything if any insert throws
+  // Atomic SQLite transaction in dependency order (parties -> sites -> transactions -> site_entries)
   await db.withTransactionAsync(async () => {
     importedCustomers = await insertPreviewWithinDb(db, userId, preview.customers);
+    importedSites = await insertPreviewWithinDb(db, userId, preview.sites);
     importedTransactions = await insertPreviewWithinDb(
       db,
       userId,
-      preview.transactions
+      preview.transactions,
+      restoredAttachmentUris
+    );
+    importedSiteEntries = await insertPreviewWithinDb(
+      db,
+      userId,
+      preview.siteEntries,
+      restoredAttachmentUris
     );
     importedPayments = await insertPreviewWithinDb(db, userId, preview.payments);
     importedProducts = await insertPreviewWithinDb(db, userId, preview.products);
@@ -286,7 +544,9 @@ export async function restoreBackupForUser(
   return {
     imported: {
       customers: importedCustomers,
+      sites: importedSites,
       transactions: importedTransactions,
+      siteEntries: importedSiteEntries,
       payments: importedPayments,
       products: importedProducts,
     },

@@ -2,11 +2,13 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { useTheme } from '@/hooks/use-theme';
 import { readPickedAssetText } from '@/services/fileSharing';
@@ -18,18 +20,22 @@ import {
 import { CsvImportPreview } from '@/services/importValidation';
 import { CsvEntityType } from '@/types/khatabook';
 
-const TYPE_OPTIONS: { key: CsvEntityType | 'auto'; label: string }[] = [
-  { key: 'auto', label: 'Auto Detect' },
-  { key: 'customers', label: 'Customers' },
-  { key: 'transactions', label: 'Transactions' },
-  { key: 'payments', label: 'Payments' },
-  { key: 'products', label: 'Products' },
-];
-
 export default function ImportCsvScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
   const { refreshLedger } = useLedger();
+
+  const typeOptions: { key: CsvEntityType | 'auto'; label: string }[] = [
+    { key: 'auto', label: t('typeAutoDetect') },
+    { key: 'customers', label: t('typeCustomers') },
+    { key: 'transactions', label: t('typeTransactions') },
+    { key: 'sites', label: t('typeSites') },
+    { key: 'site_entries', label: t('typeSiteEntries') },
+    { key: 'payments', label: t('typePayments') },
+    { key: 'products', label: t('typeProducts') },
+  ];
 
   const [selectedType, setSelectedType] = useState<CsvEntityType | 'auto'>('auto');
   const [pickedFileName, setPickedFileName] = useState<string | null>(null);
@@ -83,7 +89,7 @@ export default function ImportCsvScreen() {
         /\.[a-z0-9]{2,5}$/i.test(lowerName)
       ) {
         setError(
-          `Unsupported file "${asset.name}". Please select a .csv file.`
+          t('errUnsupportedCsvFile', { name: asset.name ?? '' })
         );
         return;
       }
@@ -95,7 +101,7 @@ export default function ImportCsvScreen() {
       await runPreview(csvText, selectedType);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Could not read the selected CSV file.'
+        err instanceof Error ? err.message : t('errCouldNotReadCsv')
       );
     } finally {
       setIsBusy(false);
@@ -112,7 +118,7 @@ export default function ImportCsvScreen() {
         setError(
           err instanceof Error
             ? err.message
-            : 'Unable to validate the selected CSV with this type.'
+            : t('errValidateCsvType')
         );
       }
     }
@@ -131,7 +137,7 @@ export default function ImportCsvScreen() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Import failed and all SQLite changes were rolled back.'
+          : t('errImportRolledBack')
       );
     } finally {
       setIsBusy(false);
@@ -141,13 +147,17 @@ export default function ImportCsvScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Import CSV"
-        subtitle="Preview, validate & transfer from Downloads or WhatsApp"
+        title={t('importCsvTitle')}
+        subtitle={t('importCsvSubtitle')}
         showBack
         fallbackHref="/(tabs)/profile"
       />
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, Spacing.five) },
+        ]}>
         <View style={styles.container}>
           <View
             style={[
@@ -155,10 +165,10 @@ export default function ImportCsvScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
             <Text style={[styles.label, { color: theme.text }]}>
-              1. CSV Type
+              {t('csvTypeStep')}
             </Text>
             <View style={styles.chipRow}>
-              {TYPE_OPTIONS.map((opt) => {
+              {typeOptions.map((opt) => {
                 const active = selectedType === opt.key;
                 return (
                   <Pressable
@@ -188,10 +198,10 @@ export default function ImportCsvScreen() {
             <PrimaryButton
               title={
                 isBusy
-                  ? 'Reading File...'
+                  ? t('readingFile')
                   : pickedFileName
-                    ? `Selected: ${pickedFileName} (Choose Another)`
-                    : '2. Select CSV File'
+                    ? t('selectedChooseAnother', { name: pickedFileName })
+                    : t('selectCsvFileStep')
               }
               onPress={handlePickCsv}
               disabled={isBusy}
@@ -215,21 +225,21 @@ export default function ImportCsvScreen() {
                 { backgroundColor: theme.getLight, borderColor: theme.get },
               ]}>
               <Text style={[styles.cardTitle, { color: theme.get }]}>
-                CSV Import Summary
+                {t('csvImportSummary')}
               </Text>
               <Text style={[styles.statLine, { color: theme.text }]}>
-                Successfully imported: {result.imported}
+                {t('successfullyImported', { count: result.imported })}
               </Text>
               {result.autoCreatedParties > 0 ? (
                 <Text style={[styles.statLine, { color: theme.text }]}>
-                  Linked parties created: {result.autoCreatedParties}
+                  {t('linkedPartiesCreated', { count: result.autoCreatedParties })}
                 </Text>
               ) : null}
               <Text style={[styles.statLine, { color: theme.textSecondary }]}>
-                Skipped (duplicates): {result.skippedDuplicates}
+                {t('skippedDuplicates', { count: result.skippedDuplicates })}
               </Text>
               <Text style={[styles.statLine, { color: theme.textSecondary }]}>
-                Failed (validation errors): {result.errorCount}
+                {t('failedValidationErrors', { count: result.errorCount })}
               </Text>
             </View>
           ) : null}
@@ -241,7 +251,7 @@ export default function ImportCsvScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <Text style={[styles.cardTitle, { color: theme.text }]}>
-                Preview ({preview.entityType.toUpperCase()})
+                {t('previewTitle', { type: preview.entityType.toUpperCase() })}
               </Text>
 
               <View style={styles.summaryRow}>
@@ -250,7 +260,7 @@ export default function ImportCsvScreen() {
                     {preview.totalRows}
                   </Text>
                   <Text style={[styles.cellLbl, { color: theme.textSecondary }]}>
-                    Total Rows
+                    {t('totalRowsLbl')}
                   </Text>
                 </View>
                 <View style={styles.summaryCell}>
@@ -258,7 +268,7 @@ export default function ImportCsvScreen() {
                     {preview.validCount}
                   </Text>
                   <Text style={[styles.cellLbl, { color: theme.textSecondary }]}>
-                    Ready
+                    {t('readyLbl')}
                   </Text>
                 </View>
                 <View style={styles.summaryCell}>
@@ -266,7 +276,7 @@ export default function ImportCsvScreen() {
                     {preview.duplicateCount}
                   </Text>
                   <Text style={[styles.cellLbl, { color: theme.textSecondary }]}>
-                    Duplicates
+                    {t('duplicatesLbl')}
                   </Text>
                 </View>
                 <View style={styles.summaryCell}>
@@ -274,21 +284,23 @@ export default function ImportCsvScreen() {
                     {preview.errorCount}
                   </Text>
                   <Text style={[styles.cellLbl, { color: theme.textSecondary }]}>
-                    Errors
+                    {t('errorsLbl')}
                   </Text>
                 </View>
               </View>
 
               {preview.autoCreateParties.length > 0 ? (
                 <Text style={[styles.noteInfo, { color: theme.primary }]}>
-                  {preview.autoCreateParties.length} missing customer/supplier record(s) will be created automatically to preserve transaction relationships.
+                  {t('autoCreatePartiesNote', {
+                    count: preview.autoCreateParties.length,
+                  })}
                 </Text>
               ) : null}
 
               {preview.sampleLabels.length > 0 ? (
                 <View style={styles.sampleBox}>
                   <Text style={[styles.subTitle, { color: theme.text }]}>
-                    Sample records to import:
+                    {t('sampleRecordsTitle')}
                   </Text>
                   {preview.sampleLabels.map((lbl, idx) => (
                     <Text
@@ -303,13 +315,18 @@ export default function ImportCsvScreen() {
               {preview.errors.length > 0 ? (
                 <View style={styles.sampleBox}>
                   <Text style={[styles.subTitle, { color: theme.give }]}>
-                    Validation errors (first {Math.min(5, preview.errors.length)}):
+                    {t('validationErrorsTitle', {
+                      count: Math.min(5, preview.errors.length),
+                    })}
                   </Text>
                   {preview.errors.slice(0, 5).map((errItem, idx) => (
                     <Text
                       key={idx}
                       style={[styles.sampleItem, { color: theme.give }]}>
-                      Row {errItem.rowNumber}: {errItem.message}
+                      {t('rowPrefix', {
+                        num: errItem.rowNumber,
+                        msg: errItem.message,
+                      })}
                     </Text>
                   ))}
                 </View>
@@ -318,8 +335,8 @@ export default function ImportCsvScreen() {
               <PrimaryButton
                 title={
                   preview.validCount > 0
-                    ? `Import ${preview.validCount} Valid Record(s)`
-                    : 'Nothing New to Import'
+                    ? t('importValidRecordsBtn', { count: preview.validCount })
+                    : t('nothingNewToImport')
                 }
                 onPress={handleConfirmImport}
                 disabled={isBusy || preview.validCount === 0}
@@ -365,9 +382,9 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 16, fontWeight: '700' },
   statLine: { fontSize: 14, fontWeight: '600' },
   summaryRow: { flexDirection: 'row', gap: 8 },
-  summaryCell: { flex: 1, alignItems: 'center', gap: 2 },
+  summaryCell: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2 },
   cellNum: { fontSize: 18, fontWeight: '800' },
-  cellLbl: { fontSize: 11 },
+  cellLbl: { fontSize: 11, textAlign: 'center' },
   noteInfo: { fontSize: 12, fontWeight: '600', lineHeight: 18 },
   sampleBox: { gap: 4 },
   subTitle: { fontSize: 13, fontWeight: '700' },

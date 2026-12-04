@@ -10,6 +10,7 @@ import {
 
 import { PieChart, type PieSlice } from '@/components/khatabook/PieChart';
 import { Radius, Spacing } from '@/constants/theme';
+import { useLanguage } from '@/context/LanguageContext';
 import { useTheme } from '@/hooks/use-theme';
 import {
   FrequentPartyItem,
@@ -17,7 +18,11 @@ import {
   PaymentMethod,
   PaymentMethodTotals,
 } from '@/types/khatabook';
-import { formatCurrency, PAYMENT_METHODS } from '@/utils/format';
+import {
+  formatCurrency,
+  formatPaymentMethod,
+  PAYMENT_METHODS,
+} from '@/utils/format';
 
 interface ReportChartsProps {
   mode?: 'parties' | 'cashbook';
@@ -85,6 +90,7 @@ export function ReportCharts({
   frequentParties = [],
 }: ReportChartsProps) {
   const theme = useTheme();
+  const { language, t } = useLanguage();
   const isCashbook = mode === 'cashbook';
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [chartView, setChartView] = useState<'pie' | 'bar'>('pie');
@@ -167,13 +173,13 @@ export function ReportCharts({
       ? [
           {
             key: 'received',
-            label: 'Cash In',
+            label: t('cashInLabel'),
             value: activeMonthItem.received,
             color: theme.get,
           },
           {
             key: 'paid',
-            label: 'Cash Out',
+            label: t('cashOutLabel'),
             value: activeMonthItem.paid,
             color: theme.give,
           },
@@ -181,19 +187,19 @@ export function ReportCharts({
       : [
           {
             key: 'received',
-            label: 'Received',
+            label: t('receivedLabel'),
             value: activeMonthItem.received,
             color: theme.get,
           },
           {
             key: 'paid',
-            label: 'Paid',
+            label: t('paidLabel'),
             value: activeMonthItem.paid,
             color: theme.primary,
           },
           {
             key: 'credit',
-            label: 'Credit Given',
+            label: t('creditGivenLabel'),
             value: activeMonthItem.customerCredit,
             color: theme.give,
           },
@@ -225,16 +231,16 @@ export function ReportCharts({
           { backgroundColor: theme.surface },
         ]}>
         <View style={styles.headerRow}>
-          <View>
+          <View style={styles.headerTextCol}>
             <Text style={[styles.chartTitle, { color: theme.text }]}>
-              {isCashbook ? 'Cashbook Month-wise Chart' : 'Parties Month-wise Chart'}
+              {isCashbook ? t('cashbookMonthChart') : t('partiesMonthChart')}
             </Text>
             <Text style={[styles.chartSub, { color: theme.textSecondary }]}>
               {chartView === 'pie'
                 ? pieScope === 'month'
-                  ? 'Breakdown for selected month'
-                  : 'Share of total activity by month'
-                : 'Tap a month bar to inspect'}
+                  ? t('breakdownSelectedMonth')
+                  : t('shareTotalActivityMonth')
+                : t('tapMonthBarInspect')}
             </Text>
           </View>
 
@@ -250,8 +256,7 @@ export function ReportCharts({
                     {
                       backgroundColor: active
                         ? theme.primaryLight
-                        : theme.background,
-                      borderColor: active ? theme.primary : theme.border,
+                        : theme.backgroundElement,
                     },
                   ]}>
                   <Text
@@ -259,7 +264,7 @@ export function ReportCharts({
                       styles.toggleChipText,
                       { color: active ? theme.primary : theme.textSecondary },
                     ]}>
-                    {view === 'pie' ? 'Pie Chart' : 'Bar Chart'}
+                    {view === 'pie' ? t('pieChart') : t('barChart')}
                   </Text>
                 </Pressable>
               );
@@ -277,7 +282,7 @@ export function ReportCharts({
               },
             ]}>
             <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-              No monthly entries yet. Record transactions or cashbook entries to view charts.
+              {t('noMonthlyEntriesYet')}
             </Text>
           </View>
         ) : chartView === 'pie' ? (
@@ -286,8 +291,8 @@ export function ReportCharts({
               <View style={styles.toggleRow}>
                 {(
                   [
-                    { key: 'month', label: 'Selected Month' },
-                    { key: 'compare', label: 'All Months' },
+                    { key: 'month', label: t('selectedMonth') },
+                    { key: 'compare', label: t('allMonths') },
                   ] as const
                 ).map((tab) => {
                   const active = pieScope === tab.key;
@@ -364,7 +369,7 @@ export function ReportCharts({
                   : compareMonthsPieSlices
               }
               centerTitle={
-                pieScope === 'month' ? activeMonthItem?.label : 'All Months'
+                pieScope === 'month' ? activeMonthItem?.label : t('allMonths')
               }
             />
           </>
@@ -377,15 +382,15 @@ export function ReportCharts({
               {(
                 isCashbook
                   ? ([
-                      { key: 'all', label: 'All Metrics' },
-                      { key: 'received', label: 'Cash In' },
-                      { key: 'paid', label: 'Cash Out' },
+                      { key: 'all', label: t('allMetrics') },
+                      { key: 'received', label: t('cashInLabel') },
+                      { key: 'paid', label: t('cashOutLabel') },
                     ] as const)
                   : ([
-                      { key: 'all', label: 'All Metrics' },
-                      { key: 'received', label: 'Received' },
-                      { key: 'paid', label: 'Paid' },
-                      { key: 'credit', label: 'Credit Given' },
+                      { key: 'all', label: t('allMetrics') },
+                      { key: 'received', label: t('receivedLabel') },
+                      { key: 'paid', label: t('paidLabel') },
+                      { key: 'credit', label: t('creditGivenLabel') },
                     ] as const)
               ).map((chip) => {
                 const active = barMetric === chip.key;
@@ -422,7 +427,7 @@ export function ReportCharts({
                 <View style={styles.legendItem}>
                   <View style={[styles.dot, { backgroundColor: theme.get }]} />
                   <Text style={[styles.legendText, { color: theme.textSecondary }]}>
-                    {isCashbook ? 'Cash In' : 'Received'}
+                    {isCashbook ? t('cashInLabel') : t('receivedLabel')}
                   </Text>
                 </View>
               ) : null}
@@ -435,7 +440,7 @@ export function ReportCharts({
                     ]}
                   />
                   <Text style={[styles.legendText, { color: theme.textSecondary }]}>
-                    {isCashbook ? 'Cash Out' : 'Paid'}
+                    {isCashbook ? t('cashOutLabel') : t('paidLabel')}
                   </Text>
                 </View>
               ) : null}
@@ -443,7 +448,7 @@ export function ReportCharts({
                 <View style={styles.legendItem}>
                   <View style={[styles.dot, { backgroundColor: theme.give }]} />
                   <Text style={[styles.legendText, { color: theme.textSecondary }]}>
-                    Credit
+                    {t('creditShortLabel')}
                   </Text>
                 </View>
               ) : null}
@@ -642,7 +647,7 @@ export function ReportCharts({
                 ]}>
                 <View style={styles.monthDetailTop}>
                   <Text style={[styles.detailMonthTitle, { color: theme.text }]}>
-                    {activeMonthItem.label} Summary
+                    {t('summarySuffix', { month: activeMonthItem.label })}
                   </Text>
                   <Text
                     style={[
@@ -651,7 +656,7 @@ export function ReportCharts({
                         color: activeNetCashflow >= 0 ? theme.get : theme.give,
                       },
                     ]}>
-                    Net: {activeNetCashflow >= 0 ? '+' : '-'}
+                    {t('netLabel')}: {activeNetCashflow >= 0 ? '+' : '-'}
                     {formatCurrency(activeNetCashflow)}
                   </Text>
                 </View>
@@ -659,7 +664,7 @@ export function ReportCharts({
                 <View style={styles.detailGrid}>
                   <View style={styles.detailCell}>
                     <Text style={[styles.detailCellLabel, { color: theme.textSecondary }]}>
-                      {isCashbook ? 'Cash In' : 'Received'}
+                      {isCashbook ? t('cashInLabel') : t('receivedLabel')}
                     </Text>
                     <Text style={[styles.detailCellVal, { color: theme.get }]}>
                       {formatCurrency(activeMonthItem.received)}
@@ -667,7 +672,7 @@ export function ReportCharts({
                   </View>
                   <View style={styles.detailCell}>
                     <Text style={[styles.detailCellLabel, { color: theme.textSecondary }]}>
-                      {isCashbook ? 'Cash Out' : 'Paid'}
+                      {isCashbook ? t('cashOutLabel') : t('paidLabel')}
                     </Text>
                     <Text
                       style={[
@@ -680,7 +685,7 @@ export function ReportCharts({
                   {!isCashbook ? (
                     <View style={styles.detailCell}>
                       <Text style={[styles.detailCellLabel, { color: theme.textSecondary }]}>
-                        Credit Given
+                        {t('creditGivenLabel')}
                       </Text>
                       <Text style={[styles.detailCellVal, { color: theme.give }]}>
                         {formatCurrency(activeMonthItem.customerCredit)}
@@ -702,20 +707,20 @@ export function ReportCharts({
             { backgroundColor: theme.surface },
           ]}>
           <View style={styles.headerRow}>
-            <View>
+            <View style={styles.headerTextCol}>
               <Text style={[styles.chartTitle, { color: theme.text }]}>
-                Most Active Parties
+                {t('mostActiveParties')}
               </Text>
               <Text style={[styles.chartSub, { color: theme.textSecondary }]}>
-                Parties you transact with most frequently
+                {t('mostActivePartiesSub')}
               </Text>
             </View>
 
             <View style={styles.toggleRow}>
               {(
                 [
-                  { key: 'count', label: 'By Entries' },
-                  { key: 'amount', label: 'By Amount' },
+                  { key: 'count', label: t('byEntries') },
+                  { key: 'amount', label: t('byAmount') },
                 ] as const
               ).map((tab) => {
                 const active = partyMetric === tab.key;
@@ -755,13 +760,17 @@ export function ReportCharts({
                 },
               ]}>
               <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                Record transactions with parties to see your most active customers & suppliers.
+                {t('noFrequentPartiesYet')}
               </Text>
             </View>
           ) : (
             <PieChart
               slices={frequentPartySlices}
-              centerTitle={partyMetric === 'count' ? 'Total Entries' : 'Total Volume'}
+              centerTitle={
+                partyMetric === 'count'
+                  ? t('totalEntriesCenter')
+                  : t('totalVolumeCenter')
+              }
               centerValue={
                 partyMetric === 'count' ? `${totalPartyTxCount}` : undefined
               }
@@ -782,27 +791,27 @@ export function ReportCharts({
           { backgroundColor: theme.surface },
         ]}>
         <View style={styles.headerRow}>
-          <View>
+          <View style={styles.headerTextCol}>
             <Text style={[styles.chartTitle, { color: theme.text }]}>
               {isCashbook
-                ? 'Cashbook Payment Methods'
-                : 'Parties Payment Methods'}
+                ? t('cashbookPaymentMethods')
+                : t('partiesPaymentMethods')}
             </Text>
             <Text style={[styles.chartSub, { color: theme.textSecondary }]}>
-              Total: {formatCurrency(methodGrandTotal)}
+              {t('totalPrefix', { amount: formatCurrency(methodGrandTotal) })}
             </Text>
           </View>
           <View style={styles.toggleRow}>
             {(
               isCashbook
                 ? ([
-                    { key: 'received', label: 'Cash In' },
-                    { key: 'paid', label: 'Cash Out' },
+                    { key: 'received', label: t('cashInLabel') },
+                    { key: 'paid', label: t('cashOutLabel') },
                   ] as const)
                 : ([
-                    { key: 'received', label: 'Received' },
-                    { key: 'paid', label: 'Paid' },
-                    { key: 'creditGiven', label: 'Credit Given' },
+                    { key: 'received', label: t('receivedLabel') },
+                    { key: 'paid', label: t('paidLabel') },
+                    { key: 'creditGiven', label: t('creditGivenLabel') },
                   ] as const)
             ).map((mode) => {
               const active = methodMode === mode.key;
@@ -815,8 +824,7 @@ export function ReportCharts({
                     {
                       backgroundColor: active
                         ? theme.primaryLight
-                        : theme.background,
-                      borderColor: active ? theme.primary : theme.border,
+                        : theme.backgroundElement,
                     },
                   ]}>
                   <Text
@@ -872,7 +880,7 @@ export function ReportCharts({
                   <View style={styles.methodLabelRow}>
                     <View style={[styles.dot, { backgroundColor: color }]} />
                     <Text style={[styles.horizLabel, { color: theme.text }]}>
-                      {method.label}
+                      {formatPaymentMethod(method.key, language)}
                     </Text>
                   </View>
                   <View style={styles.methodValRow}>
@@ -931,6 +939,10 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 10,
   },
+  headerTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
   chartTitle: {
     fontSize: 16,
     fontWeight: '700',
@@ -984,7 +996,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   emptyBox: {
-    borderWidth: 1,
     borderRadius: Radius.md,
     padding: Spacing.three,
     alignItems: 'center',
@@ -1102,7 +1113,6 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   toggleChip: {
-    borderWidth: 1,
     borderRadius: Radius.full,
     paddingHorizontal: 12,
     paddingVertical: 6,

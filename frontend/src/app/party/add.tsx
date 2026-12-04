@@ -1,4 +1,4 @@
-import { Redirect, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import {
   Pressable,
@@ -6,6 +6,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { DatePickerField } from '@/components/ui/DatePickerField';
@@ -14,23 +15,32 @@ import { KeyboardShiftScrollView } from '@/components/ui/KeyboardShiftScrollView
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { partiesRepo } from '@/db/repositories';
 import { useTheme } from '@/hooks/use-theme';
 import { PartyType, PaymentMethod, TransactionType } from '@/types/khatabook';
-import { PAYMENT_METHODS } from '@/utils/format';
+import { formatPaymentMethod, PAYMENT_METHODS } from '@/utils/format';
 
 export default function AddPartyScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ type?: string }>();
+  const { language, t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
   const { refreshLedger } = useLedger();
 
+  const initialType: PartyType =
+    params.type === 'supplier' ? 'supplier' : 'customer';
+
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
-  const [partyType, setPartyType] = useState<PartyType>('customer');
+  const [partyType, setPartyType] = useState<PartyType>(initialType);
   const [openingBalance, setOpeningBalance] = useState('');
-  const [openingType, setOpeningType] = useState<TransactionType>('gave');
+  const [openingType, setOpeningType] = useState<TransactionType>(() =>
+    initialType === 'supplier' ? 'got' : 'gave'
+  );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [openingDate, setOpeningDate] = useState(() => new Date().toISOString());
   const [error, setError] = useState('');
@@ -38,7 +48,7 @@ export default function AddPartyScreen() {
 
   const handleSelectPartyType = (nextType: PartyType) => {
     setPartyType(nextType);
-    setOpeningType('gave');
+    setOpeningType(nextType === 'supplier' ? 'got' : 'gave');
   };
 
   if (!isAuthenticated || !user) {
@@ -49,18 +59,21 @@ export default function AddPartyScreen() {
 
   const handleSave = async () => {
     if (!name.trim()) {
-      setError('Party name is required.');
+      setError(t('errPartyNameRequired'));
       return;
     }
     const cleanedPhone = phone.replace(/\D/g, '');
     if (cleanedPhone.length < 10) {
-      setError('Please enter a valid 10-digit mobile number.');
+      setError(t('errValidPhone'));
       return;
     }
 
     const parsedOpening = Number(openingBalance);
-    if (openingBalance.trim() && (Number.isNaN(parsedOpening) || parsedOpening < 0)) {
-      setError('Opening amount must be a valid positive number.');
+    if (
+      openingBalance.trim() &&
+      (Number.isNaN(parsedOpening) || parsedOpening < 0)
+    ) {
+      setError(t('errOpeningAmountPositive'));
       return;
     }
 
@@ -72,12 +85,7 @@ export default function AddPartyScreen() {
         phone: cleanedPhone,
         type: partyType,
         openingBalance: parsedOpening > 0 ? parsedOpening : undefined,
-        openingType:
-          parsedOpening > 0
-            ? partyType === 'supplier'
-              ? 'gave'
-              : openingType
-            : undefined,
+        openingType: parsedOpening > 0 ? openingType : undefined,
         paymentMethod: parsedOpening > 0 ? paymentMethod : undefined,
         openingDate: parsedOpening > 0 ? openingDate : undefined,
       });
@@ -85,7 +93,7 @@ export default function AddPartyScreen() {
       await refreshLedger();
       router.replace({ pathname: '/party/[id]', params: { id: party.id } });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save party.');
+      setError(err instanceof Error ? err.message : t('errUnableSaveParty'));
     } finally {
       setIsSubmitting(false);
     }
@@ -94,20 +102,33 @@ export default function AddPartyScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Add Party"
-        subtitle="Customer or Supplier"
+        title={partyType === 'supplier' ? t('addSupplier') : t('addCustomer')}
+        subtitle={
+          partyType === 'supplier'
+            ? t('supplierLedgerSub')
+            : t('customerLedgerSub')
+        }
         showBack
-        fallbackHref="/(tabs)/parties"
+        fallbackHref={
+          partyType === 'supplier'
+            ? { pathname: '/(tabs)/parties', params: { segment: 'supplier' } }
+            : '/(tabs)/parties'
+        }
       />
 
       <KeyboardShiftScrollView
-        contentContainerStyle={styles.scrollContent}>
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, Spacing.five) },
+        ]}>
           <View
             style={[
               styles.card,
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
-            <Text style={[styles.typeLabel, { color: theme.text }]}>Party Type</Text>
+            <Text style={[styles.typeLabel, { color: theme.text }]}>
+              {t('partyType')}
+            </Text>
             <View style={styles.typeRow}>
               {(['customer', 'supplier'] as PartyType[]).map((type) => {
                 const active = partyType === type;
@@ -123,11 +144,14 @@ export default function AddPartyScreen() {
                       },
                     ]}>
                     <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
                       style={[
                         styles.typeBtnText,
                         { color: active ? theme.primary : theme.textSecondary },
                       ]}>
-                      {type === 'customer' ? 'Customer' : 'Supplier'}
+                      {type === 'customer' ? t('customerLabel') : t('supplierLabel')}
                     </Text>
                   </Pressable>
                 );
@@ -135,20 +159,20 @@ export default function AddPartyScreen() {
             </View>
 
             <FormInput
-              label="Party Name"
+              label={t('partyName')}
               placeholder={
                 partyType === 'customer'
-                  ? 'e.g. Ramesh Kirana Store'
-                  : 'e.g. Priya Wholesale Suppliers'
+                  ? t('customerNamePlaceholder')
+                  : t('supplierNamePlaceholder')
               }
               value={name}
               onChangeText={setName}
             />
 
             <FormInput
-              label="Mobile Number"
+              label={t('mobileNumber')}
               prefix="+91"
-              placeholder="10-digit mobile number"
+              placeholder={t('tenDigitPlaceholder')}
               value={phone}
               onChangeText={setPhone}
               keyboardType="phone-pad"
@@ -156,11 +180,7 @@ export default function AddPartyScreen() {
             />
 
             <FormInput
-              label={
-                partyType === 'supplier'
-                  ? 'Opening Paid Amount (Optional)'
-                  : 'Opening Balance (Optional)'
-              }
+              label={t('openingBalanceOptional')}
               prefix="₹"
               placeholder="0"
               value={openingBalance}
@@ -168,21 +188,35 @@ export default function AddPartyScreen() {
               keyboardType="numeric"
             />
 
-            {hasOpening && partyType === 'customer' ? (
+            {hasOpening ? (
               <View style={styles.openingBlock}>
                 <Text style={[styles.typeLabel, { color: theme.text }]}>
-                  Opening Balance Direction
+                  {t('openingBalanceDirection')}
                 </Text>
                 <View style={styles.typeRow}>
                   <Pressable
-                    onPress={() => setOpeningType('gave')}
+                    onPress={() =>
+                      setOpeningType(partyType === 'supplier' ? 'got' : 'gave')
+                    }
                     style={[
                       styles.typeBtn,
                       {
                         backgroundColor:
-                          openingType === 'gave' ? theme.getLight : theme.background,
+                          (partyType === 'supplier'
+                            ? openingType === 'got'
+                            : openingType === 'gave')
+                            ? partyType === 'supplier'
+                              ? theme.giveLight
+                              : theme.getLight
+                            : theme.background,
                         borderColor:
-                          openingType === 'gave' ? theme.get : theme.border,
+                          (partyType === 'supplier'
+                            ? openingType === 'got'
+                            : openingType === 'gave')
+                            ? partyType === 'supplier'
+                              ? theme.give
+                              : theme.get
+                            : theme.border,
                       },
                     ]}>
                     <Text
@@ -190,21 +224,43 @@ export default function AddPartyScreen() {
                         styles.typeBtnText,
                         {
                           color:
-                            openingType === 'gave' ? theme.get : theme.textSecondary,
+                            (partyType === 'supplier'
+                              ? openingType === 'got'
+                              : openingType === 'gave')
+                              ? partyType === 'supplier'
+                                ? theme.give
+                                : theme.get
+                              : theme.textSecondary,
                         },
                       ]}>
-                      You will get (Gave)
+                      {partyType === 'supplier'
+                        ? t('openingPurchaseOwe')
+                        : t('youWillGetGave')}
                     </Text>
                   </Pressable>
                   <Pressable
-                    onPress={() => setOpeningType('got')}
+                    onPress={() =>
+                      setOpeningType(partyType === 'supplier' ? 'gave' : 'got')
+                    }
                     style={[
                       styles.typeBtn,
                       {
                         backgroundColor:
-                          openingType === 'got' ? theme.giveLight : theme.background,
+                          (partyType === 'supplier'
+                            ? openingType === 'gave'
+                            : openingType === 'got')
+                            ? partyType === 'supplier'
+                              ? theme.getLight
+                              : theme.giveLight
+                            : theme.background,
                         borderColor:
-                          openingType === 'got' ? theme.give : theme.border,
+                          (partyType === 'supplier'
+                            ? openingType === 'gave'
+                            : openingType === 'got')
+                            ? partyType === 'supplier'
+                              ? theme.get
+                              : theme.give
+                            : theme.border,
                       },
                     ]}>
                     <Text
@@ -212,10 +268,18 @@ export default function AddPartyScreen() {
                         styles.typeBtnText,
                         {
                           color:
-                            openingType === 'got' ? theme.give : theme.textSecondary,
+                            (partyType === 'supplier'
+                              ? openingType === 'gave'
+                              : openingType === 'got')
+                              ? partyType === 'supplier'
+                                ? theme.get
+                                : theme.give
+                              : theme.textSecondary,
                         },
                       ]}>
-                      You will give (Got)
+                      {partyType === 'supplier'
+                        ? t('openingPaymentAdvance')
+                        : t('youWillGiveGot')}
                     </Text>
                   </Pressable>
                 </View>
@@ -225,7 +289,7 @@ export default function AddPartyScreen() {
             {hasOpening ? (
               <View style={styles.openingBlock}>
                 <Text style={[styles.typeLabel, { color: theme.text }]}>
-                  Payment Method
+                  {t('paymentMethod')}
                 </Text>
                 <View style={styles.methodWrap}>
                   {PAYMENT_METHODS.map((item) => {
@@ -248,7 +312,7 @@ export default function AddPartyScreen() {
                             styles.methodChipText,
                             { color: active ? theme.primary : theme.textSecondary },
                           ]}>
-                          {item.label}
+                          {formatPaymentMethod(item.key, language)}
                         </Text>
                       </Pressable>
                     );
@@ -256,7 +320,7 @@ export default function AddPartyScreen() {
                 </View>
 
                 <DatePickerField
-                  label="Opening Date"
+                  label={t('openingDate')}
                   valueIso={openingDate}
                   onChangeIso={setOpeningDate}
                 />
@@ -266,7 +330,7 @@ export default function AddPartyScreen() {
             {error ? <Text style={[styles.error, { color: theme.give }]}>{error}</Text> : null}
 
             <PrimaryButton
-              title={isSubmitting ? 'Saving...' : 'Save Party'}
+              title={isSubmitting ? t('saving') : t('saveParty')}
               onPress={handleSave}
               disabled={isSubmitting}
             />
@@ -308,6 +372,7 @@ const styles = StyleSheet.create({
   },
   typeBtn: {
     flex: 1,
+    minWidth: 0,
     borderWidth: 1,
     borderRadius: Radius.md,
     paddingVertical: 12,

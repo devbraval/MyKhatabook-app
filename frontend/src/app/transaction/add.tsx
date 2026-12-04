@@ -1,24 +1,32 @@
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  AmountWithBillInput,
+  type BillAttachmentValue,
+} from '@/components/khatabook/AmountWithBillInput';
+import { CustomerDropdown } from '@/components/khatabook/CustomerDropdown';
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
+import { SiteDropdown } from '@/components/khatabook/SiteDropdown';
 import { DatePickerField } from '@/components/ui/DatePickerField';
 import { FormInput } from '@/components/ui/FormInput';
 import { KeyboardShiftScrollView } from '@/components/ui/KeyboardShiftScrollView';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { paymentsRepo, transactionsRepo } from '@/db/repositories';
 import { useTheme } from '@/hooks/use-theme';
 import { CashbookType, PaymentMethod, TransactionType } from '@/types/khatabook';
-import { PAYMENT_METHODS } from '@/utils/format';
+import { formatPaymentMethod, PAYMENT_METHODS } from '@/utils/format';
 
 function normalizeMethodParam(value?: string): PaymentMethod {
   if (!value) return 'cash';
@@ -30,30 +38,44 @@ function normalizeMethodParam(value?: string): PaymentMethod {
 export default function AddTransactionScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{
     mode?: string;
     partyId?: string;
+    partyType?: string;
     entryId?: string;
     type?: string;
     amount?: string;
     paymentMethod?: string;
     note?: string;
     date?: string;
+    siteId?: string;
+    billUri?: string;
+    billName?: string;
+    billMime?: string;
   }>();
 
+  const { language, t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
-  const { getPartyById, refreshLedger } = useLedger();
+  const { customers, suppliers, sites, getPartyById, refreshLedger } = useLedger();
 
   const isEditing = Boolean(params.entryId);
   const isCashbook = params.mode === 'cashbook';
-  const party = params.partyId ? getPartyById(params.partyId) : undefined;
-  const isSupplier = party?.type === 'supplier';
 
-  const initialPartyType: TransactionType = isSupplier
-    ? 'gave'
-    : params.type === 'got'
+  const [selectedPartyId, setSelectedPartyId] = useState(params.partyId ?? '');
+  const [selectedSiteId, setSelectedSiteId] = useState(params.siteId ?? '');
+  const party = selectedPartyId ? getPartyById(selectedPartyId) : undefined;
+  const isSupplier =
+    party?.type === 'supplier' || params.partyType === 'supplier';
+
+  const initialPartyType: TransactionType =
+    params.type === 'got'
       ? 'got'
-      : 'gave';
+      : params.type === 'gave'
+        ? 'gave'
+        : isSupplier
+          ? 'got'
+          : 'gave';
   const initialCashType: CashbookType = params.type === 'out' ? 'out' : 'in';
 
   const [partyTxType, setPartyTxType] = useState<TransactionType>(initialPartyType);
@@ -63,6 +85,11 @@ export default function AddTransactionScreen() {
   );
   const [amount, setAmount] = useState(params.amount ?? '');
   const [note, setNote] = useState(params.note ?? '');
+  const [bill, setBill] = useState<BillAttachmentValue>({
+    billUri: params.billUri ?? '',
+    billName: params.billName ?? '',
+    billMime: params.billMime ?? '',
+  });
   const [entryDate, setEntryDate] = useState(() => {
     if (params.date) {
       const parsed = new Date(params.date);
@@ -73,12 +100,6 @@ export default function AddTransactionScreen() {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (isSupplier) {
-      setPartyTxType('gave');
-    }
-  }, [isSupplier]);
-
   if (!isAuthenticated || !user) {
     return <Redirect href="/(auth)/login" />;
   }
@@ -88,38 +109,51 @@ export default function AddTransactionScreen() {
       ? 'give'
       : 'get'
     : isSupplier
-      ? 'primary'
+      ? partyTxType === 'got'
+        ? 'give'
+        : 'get'
       : partyTxType === 'gave'
         ? 'give'
         : 'get';
 
   const title = isEditing
     ? isCashbook
-      ? 'Edit Cashbook Entry'
-      : `Edit ${party?.name ?? 'Ledger'} Entry`
+      ? t('editCashbookEntry')
+      : t('editLedgerEntry', { name: party?.name ?? t('partyLedger') })
     : isCashbook
       ? cashTxType === 'in'
-        ? 'Cash In Entry'
-        : 'Cash Out Entry'
+        ? t('cashInEntry')
+        : t('cashOutEntry')
       : isSupplier
-        ? `Pay ${party?.name ?? 'Supplier'}`
+        ? partyTxType === 'got'
+          ? t('purchaseFromSupplierTitle', {
+              name: party?.name ?? t('supplierLabel'),
+            })
+          : t('paymentToSupplierTitle', {
+              name: party?.name ?? t('supplierLabel'),
+            })
         : partyTxType === 'gave'
-          ? `You Gave to ${party?.name ?? 'Customer'}`
-          : `You Got from ${party?.name ?? 'Customer'}`;
+          ? t('youGaveTo', { name: party?.name ?? t('customerLabel') })
+          : t('youGotFrom', { name: party?.name ?? t('customerLabel') });
 
   const partyDirectionHint = isSupplier
-    ? 'Recording payment made to this supplier.'
+    ? partyTxType === 'got'
+      ? t('hintSupplierPurchase')
+      : t('hintSupplierPayment')
     : partyTxType === 'gave'
-      ? 'Credit or goods given to customer -> increases "You will get".'
-      : 'Payment received from customer -> reduces "You will get".';
+      ? t('hintCustomerGave')
+      : t('hintCustomerGot');
 
   const navigateBackSafely = () => {
     if (router.canGoBack()) {
       router.back();
-    } else if (isCashbook) {
-      router.replace('/(tabs)/cashbook');
     } else if (party) {
       router.replace({ pathname: '/party/[id]', params: { id: party.id } });
+    } else if (isSupplier) {
+      router.replace({
+        pathname: '/(tabs)/parties',
+        params: { segment: 'supplier' },
+      });
     } else {
       router.replace('/(tabs)/parties');
     }
@@ -128,7 +162,7 @@ export default function AddTransactionScreen() {
   const handleSave = async () => {
     const numericAmount = Number(amount);
     if (!amount.trim() || Number.isNaN(numericAmount) || numericAmount <= 0) {
-      setError('Please enter an amount greater than 0.');
+      setError(t('errAmountGreaterZero'));
       return;
     }
 
@@ -159,34 +193,41 @@ export default function AddTransactionScreen() {
       }
 
       if (!party) {
-        setError('Party not found.');
+        setError(isSupplier ? t('errSelectSupplier') : t('errSelectCustomer'));
         return;
       }
 
-      const finalType: TransactionType = isSupplier ? 'gave' : partyTxType;
       if (isEditing && params.entryId) {
         await transactionsRepo.update(user.id, params.entryId, {
-          type: finalType,
+          type: partyTxType,
           amount: numericAmount,
           paymentMethod,
           note: note.trim(),
           date: entryDate,
+          siteId: selectedSiteId,
+          billUri: bill.billUri,
+          billName: bill.billName,
+          billMime: bill.billMime,
         });
       } else {
         await transactionsRepo.create(user.id, {
           partyId: party.id,
-          type: finalType,
+          type: partyTxType,
           amount: numericAmount,
           paymentMethod,
           note: note.trim(),
           date: entryDate,
+          siteId: selectedSiteId,
+          billUri: bill.billUri,
+          billName: bill.billName,
+          billMime: bill.billMime,
         });
       }
 
       await refreshLedger();
       navigateBackSafely();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save entry.');
+      setError(err instanceof Error ? err.message : t('errUnableSaveEntry'));
     } finally {
       setIsSubmitting(false);
     }
@@ -198,206 +239,293 @@ export default function AddTransactionScreen() {
         title={title}
         subtitle={
           isCashbook
-            ? 'Daily cash register'
+            ? t('dailyCashRegister')
             : isSupplier
-              ? 'Supplier payment (You Paid)'
-              : 'Customer ledger entry'
+              ? t('supplierLedgerSub')
+              : t('customerLedgerEntrySub')
         }
         showBack
         fallbackHref={
-          isCashbook
-            ? '/(tabs)/cashbook'
-            : party
-              ? { pathname: '/party/[id]', params: { id: party.id } }
+          party
+            ? { pathname: '/party/[id]', params: { id: party.id } }
+            : isSupplier
+              ? {
+                  pathname: '/(tabs)/parties',
+                  params: { segment: 'supplier' },
+                }
               : '/(tabs)/parties'
         }
       />
 
       <KeyboardShiftScrollView
-        contentContainerStyle={styles.scrollContent}>
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: theme.surface, borderColor: theme.border },
-            ]}>
-            {isCashbook ? (
-              <View style={styles.toggleRow}>
-                <Pressable
-                  onPress={() => setCashTxType('in')}
-                  style={[
-                    styles.toggleBtn,
-                    {
-                      backgroundColor:
-                        cashTxType === 'in' ? theme.getLight : theme.background,
-                      borderColor: cashTxType === 'in' ? theme.get : theme.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.toggleText,
-                      { color: cashTxType === 'in' ? theme.get : theme.textSecondary },
-                    ]}>
-                    Cash In (+)
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setCashTxType('out')}
-                  style={[
-                    styles.toggleBtn,
-                    {
-                      backgroundColor:
-                        cashTxType === 'out' ? theme.giveLight : theme.background,
-                      borderColor: cashTxType === 'out' ? theme.give : theme.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.toggleText,
-                      { color: cashTxType === 'out' ? theme.give : theme.textSecondary },
-                    ]}>
-                    Cash Out (-)
-                  </Text>
-                </Pressable>
-              </View>
-            ) : !isSupplier ? (
-              <View style={styles.toggleRow}>
-                <Pressable
-                  onPress={() => setPartyTxType('gave')}
-                  style={[
-                    styles.toggleBtn,
-                    {
-                      backgroundColor:
-                        partyTxType === 'gave' ? theme.giveLight : theme.background,
-                      borderColor: partyTxType === 'gave' ? theme.give : theme.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.toggleText,
-                      {
-                        color:
-                          partyTxType === 'gave' ? theme.give : theme.textSecondary,
-                      },
-                    ]}>
-                    You Gave ₹
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setPartyTxType('got')}
-                  style={[
-                    styles.toggleBtn,
-                    {
-                      backgroundColor:
-                        partyTxType === 'got' ? theme.getLight : theme.background,
-                      borderColor: partyTxType === 'got' ? theme.get : theme.border,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.toggleText,
-                      {
-                        color:
-                          partyTxType === 'got' ? theme.get : theme.textSecondary,
-                      },
-                    ]}>
-                    You Got ₹
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, Spacing.five) },
+        ]}>
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}>
+          {!isCashbook && !params.partyId ? (
+            <CustomerDropdown
+              label={
+                isSupplier
+                  ? t('selectSupplierLabel')
+                  : t('selectCustomerLabel')
+              }
+              partyType={isSupplier ? 'supplier' : 'customer'}
+              customers={isSupplier ? suppliers : customers}
+              selectedCustomerId={selectedPartyId}
+              onSelect={(id) => {
+                setSelectedPartyId(id);
+                setError('');
+              }}
+            />
+          ) : null}
 
-            {!isCashbook ? (
-              <View
+          {isCashbook ? (
+            <View style={styles.toggleRow}>
+              <Pressable
+                onPress={() => setCashTxType('in')}
                 style={[
-                  styles.hintBox,
+                  styles.toggleBtn,
                   {
-                    backgroundColor: theme.backgroundElement,
-                    borderColor: theme.border,
+                    backgroundColor:
+                      cashTxType === 'in' ? theme.getLight : theme.background,
+                    borderColor: cashTxType === 'in' ? theme.get : theme.border,
                   },
                 ]}>
-                <Text style={[styles.hintText, { color: theme.textSecondary }]}>
-                  {partyDirectionHint}
+                <Text
+                  style={[
+                    styles.toggleText,
+                    { color: cashTxType === 'in' ? theme.get : theme.textSecondary },
+                  ]}>
+                  {t('cashInPlus')}
                 </Text>
-              </View>
-            ) : null}
-
-            <FormInput
-              label="Amount"
-              prefix="₹"
-              placeholder="0"
-              value={amount}
-              onChangeText={setAmount}
-              keyboardType="numeric"
-              autoFocus
-            />
-
-            <View style={styles.methodSection}>
-              <Text style={[styles.methodLabel, { color: theme.text }]}>
-                Payment Method
-              </Text>
-              <View style={styles.methodWrap}>
-                {PAYMENT_METHODS.map((item) => {
-                  const active = paymentMethod === item.key;
-                  return (
-                    <Pressable
-                      key={item.key}
-                      onPress={() => setPaymentMethod(item.key)}
-                      style={[
-                        styles.methodChip,
-                        {
-                          backgroundColor: active
-                            ? theme.primaryLight
-                            : theme.background,
-                          borderColor: active ? theme.primary : theme.border,
-                        },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.methodChipText,
-                          { color: active ? theme.primary : theme.textSecondary },
-                        ]}>
-                        {item.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              </Pressable>
+              <Pressable
+                onPress={() => setCashTxType('out')}
+                style={[
+                  styles.toggleBtn,
+                  {
+                    backgroundColor:
+                      cashTxType === 'out' ? theme.giveLight : theme.background,
+                    borderColor: cashTxType === 'out' ? theme.give : theme.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.toggleText,
+                    { color: cashTxType === 'out' ? theme.give : theme.textSecondary },
+                  ]}>
+                  {t('cashOutMinus')}
+                </Text>
+              </Pressable>
             </View>
+          ) : isSupplier ? (
+            <View style={styles.toggleRow}>
+              <Pressable
+                onPress={() => setPartyTxType('got')}
+                style={[
+                  styles.toggleBtn,
+                  {
+                    backgroundColor:
+                      partyTxType === 'got' ? theme.giveLight : theme.background,
+                    borderColor:
+                      partyTxType === 'got' ? theme.give : theme.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.toggleText,
+                    {
+                      color:
+                        partyTxType === 'got' ? theme.give : theme.textSecondary,
+                    },
+                  ]}>
+                  {t('purchaseBtn')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setPartyTxType('gave')}
+                style={[
+                  styles.toggleBtn,
+                  {
+                    backgroundColor:
+                      partyTxType === 'gave' ? theme.getLight : theme.background,
+                    borderColor:
+                      partyTxType === 'gave' ? theme.get : theme.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.toggleText,
+                    {
+                      color:
+                        partyTxType === 'gave' ? theme.get : theme.textSecondary,
+                    },
+                  ]}>
+                  {t('paymentBtn')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.toggleRow}>
+              <Pressable
+                onPress={() => setPartyTxType('gave')}
+                style={[
+                  styles.toggleBtn,
+                  {
+                    backgroundColor:
+                      partyTxType === 'gave' ? theme.giveLight : theme.background,
+                    borderColor:
+                      partyTxType === 'gave' ? theme.give : theme.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.toggleText,
+                    {
+                      color:
+                        partyTxType === 'gave'
+                          ? theme.give
+                          : theme.textSecondary,
+                    },
+                  ]}>
+                  {t('youGave')} ₹
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setPartyTxType('got')}
+                style={[
+                  styles.toggleBtn,
+                  {
+                    backgroundColor:
+                      partyTxType === 'got' ? theme.getLight : theme.background,
+                    borderColor:
+                      partyTxType === 'got' ? theme.get : theme.border,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.toggleText,
+                    {
+                      color:
+                        partyTxType === 'got' ? theme.get : theme.textSecondary,
+                    },
+                  ]}>
+                  {t('youGot')} ₹
+                </Text>
+              </Pressable>
+            </View>
+          )}
 
-            <DatePickerField
-              label="Entry Date"
-              valueIso={entryDate}
-              onChangeIso={setEntryDate}
-            />
+          {!isCashbook ? (
+            <View
+              style={[
+                styles.hintBox,
+                {
+                  backgroundColor: theme.backgroundElement,
+                  borderColor: theme.border,
+                },
+              ]}>
+              <Text style={[styles.hintText, { color: theme.textSecondary }]}>
+                {partyDirectionHint}
+              </Text>
+            </View>
+          ) : null}
 
-            <FormInput
-              label="Details / Note (Optional)"
-              placeholder={
-                isSupplier
-                  ? 'e.g. Stock bill payment, invoice #12'
-                  : 'e.g. Bill #104, groceries, advance'
-              }
-              value={note}
-              onChangeText={setNote}
-            />
+          <DatePickerField
+            label={t('entryDate')}
+            valueIso={entryDate}
+            onChangeIso={setEntryDate}
+          />
 
-            {error ? <Text style={[styles.error, { color: theme.give }]}>{error}</Text> : null}
+          <AmountWithBillInput
+            label={t('amountAndAttachmentOptional')}
+            amount={amount}
+            onChangeAmount={setAmount}
+            bill={bill}
+            onChangeBill={setBill}
+          />
 
-            <PrimaryButton
-              title={
-                isSubmitting
-                  ? 'Saving...'
-                  : isEditing
-                    ? 'Save Changes'
-                    : isSupplier
-                      ? 'Save Payment (You Paid)'
-                      : 'Save Entry'
-              }
-              variant={buttonVariant}
-              onPress={handleSave}
-              disabled={isSubmitting}
-            />
+          <View style={styles.methodSection}>
+            <Text style={[styles.methodLabel, { color: theme.text }]}>
+              {t('paymentMethod')}
+            </Text>
+            <View style={styles.methodWrap}>
+              {PAYMENT_METHODS.map((item) => {
+                const active = paymentMethod === item.key;
+                return (
+                  <Pressable
+                    key={item.key}
+                    onPress={() => setPaymentMethod(item.key)}
+                    style={[
+                      styles.methodChip,
+                      {
+                        backgroundColor: active
+                          ? theme.primaryLight
+                          : theme.background,
+                        borderColor: active ? theme.primary : theme.border,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.methodChipText,
+                        { color: active ? theme.primary : theme.textSecondary },
+                      ]}>
+                      {formatPaymentMethod(item.key, language)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
+
+          <FormInput
+            label={t('detailsNoteOptional')}
+            placeholder={
+              isSupplier
+                ? t('supplierNotePlaceholder')
+                : t('customerNotePlaceholder')
+            }
+            value={note}
+            onChangeText={setNote}
+          />
+
+          {!isCashbook ? (
+            <SiteDropdown
+              label={t('selectSiteOptionalLabel')}
+              sites={sites}
+              selectedSiteId={selectedSiteId}
+              allowClear
+              onSelect={setSelectedSiteId}
+              onClear={() => setSelectedSiteId('')}
+            />
+          ) : null}
+
+          {error ? (
+            <Text style={[styles.error, { color: theme.give }]}>{error}</Text>
+          ) : null}
+
+          <PrimaryButton
+            title={
+              isSubmitting
+                ? t('saving')
+                : isEditing
+                  ? t('saveChanges')
+                  : isSupplier
+                    ? partyTxType === 'got'
+                      ? t('savePurchase')
+                      : t('savePayment')
+                    : t('saveEntry')
+            }
+            variant={buttonVariant}
+            onPress={handleSave}
+            disabled={isSubmitting}
+          />
+        </View>
       </KeyboardShiftScrollView>
     </View>
   );
@@ -405,9 +533,6 @@ export default function AddTransactionScreen() {
 
 const styles = StyleSheet.create({
   screen: {
-    flex: 1,
-  },
-  flex: {
     flex: 1,
   },
   scrollContent: {

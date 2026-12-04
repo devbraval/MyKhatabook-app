@@ -8,17 +8,20 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { LanguagePicker } from '@/components/khatabook/LanguagePicker';
 import { FormInput } from '@/components/ui/FormInput';
 import { KeyboardShiftScrollView } from '@/components/ui/KeyboardShiftScrollView';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function RegisterScreen() {
   const theme = useTheme();
   const router = useRouter();
   const { register } = useAuth();
+  const { t } = useLanguage();
 
   const [name, setName] = useState('');
   const [businessName, setBusinessName] = useState('');
@@ -29,20 +32,20 @@ export default function RegisterScreen() {
 
   const handleRegister = async () => {
     if (!name.trim()) {
-      setError('Owner name is required.');
+      setError(t('errOwnerNameRequired'));
       return;
     }
     if (!businessName.trim()) {
-      setError('Business name is required.');
+      setError(t('errBusinessNameRequired'));
       return;
     }
     const cleanedNumber = number.replace(/\D/g, '');
     if (cleanedNumber.length < 10) {
-      setError('Please enter a valid 10-digit mobile number.');
+      setError(t('errValidPhone'));
       return;
     }
     if (password.trim().length < 4) {
-      setError('Password must be at least 4 characters.');
+      setError(t('errPasswordMin'));
       return;
     }
 
@@ -58,7 +61,7 @@ export default function RegisterScreen() {
       router.replace('/(tabs)/parties');
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Unable to create account.'
+        err instanceof Error ? err.message : t('errUnableCreateAccount')
       );
     } finally {
       setIsSubmitting(false);
@@ -70,9 +73,15 @@ export default function RegisterScreen() {
       <KeyboardShiftScrollView
         contentContainerStyle={styles.scrollContent}>
           <View style={styles.container}>
-            <Text style={[styles.title, { color: theme.text }]}>Create Business Khata</Text>
+            <View style={styles.langRow}>
+              <LanguagePicker compact />
+            </View>
+
+            <Text style={[styles.title, { color: theme.text }]}>
+              {t('createBusinessKhata')}
+            </Text>
             <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-              Set up your offline shop profile to start tracking customer & supplier balances.
+              {t('createKhataSubtitle')}
             </Text>
 
             <View
@@ -81,23 +90,23 @@ export default function RegisterScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <FormInput
-                label="Your Name"
-                placeholder="e.g. Amit Sharma"
+                label={t('yourName')}
+                placeholder={t('yourNamePlaceholder')}
                 value={name}
                 onChangeText={setName}
               />
 
               <FormInput
-                label="Business / Shop Name"
-                placeholder="e.g. Sharma General Store"
+                label={t('businessShopName')}
+                placeholder={t('businessShopPlaceholder')}
                 value={businessName}
                 onChangeText={setBusinessName}
               />
 
               <FormInput
-                label="Mobile Number"
+                label={t('mobileNumber')}
                 prefix="+91"
-                placeholder="10-digit mobile number"
+                placeholder={t('tenDigitPlaceholder')}
                 value={number}
                 onChangeText={setNumber}
                 keyboardType="phone-pad"
@@ -105,8 +114,8 @@ export default function RegisterScreen() {
               />
 
               <FormInput
-                label="Password"
-                placeholder="Create password (min 4 chars)"
+                label={t('password')}
+                placeholder={t('createPasswordPlaceholder')}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -115,7 +124,7 @@ export default function RegisterScreen() {
               {error ? <Text style={[styles.errorText, { color: theme.give }]}>{error}</Text> : null}
 
               <PrimaryButton
-                title={isSubmitting ? 'Creating Account...' : 'Create Account'}
+                title={isSubmitting ? t('creatingAccount') : t('createAccount')}
                 onPress={handleRegister}
                 disabled={isSubmitting}
               />
@@ -123,11 +132,13 @@ export default function RegisterScreen() {
 
             <View style={styles.footerRow}>
               <Text style={[styles.footerText, { color: theme.textSecondary }]}>
-                Already have a khata?{' '}
+                {t('alreadyHaveKhata')}
               </Text>
               <Link href="/(auth)/login" asChild>
                 <Pressable>
-                  <Text style={[styles.footerLink, { color: theme.primary }]}>Login</Text>
+                  <Text style={[styles.footerLink, { color: theme.primary }]}>
+                    {t('login')}
+                  </Text>
                 </Pressable>
               </Link>
             </View>
@@ -147,7 +158,7 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: Spacing.four,
+    padding: Spacing.three,
     paddingBottom: Spacing.five,
   },
   container: {
@@ -155,8 +166,11 @@ const styles = StyleSheet.create({
     maxWidth: MaxContentWidth / 1.5,
     alignSelf: 'center',
   },
+  langRow: {
+    marginBottom: Spacing.three,
+  },
   title: {
-    fontSize: 26,
+    fontSize: 24,
     fontWeight: '700',
     marginBottom: 6,
   },
@@ -177,8 +191,10 @@ const styles = StyleSheet.create({
   },
   footerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 4,
     marginTop: Spacing.four,
   },
   footerText: {

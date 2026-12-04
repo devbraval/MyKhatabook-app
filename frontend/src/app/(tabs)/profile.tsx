@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 
+import { LanguagePicker } from '@/components/khatabook/LanguagePicker';
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { FormInput } from '@/components/ui/FormInput';
@@ -15,16 +16,19 @@ import { KeyboardShiftScrollView } from '@/components/ui/KeyboardShiftScrollView
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
+import { seedDemoDataForUser } from '@/db/seedDemoData';
 import { useTheme } from '@/hooks/use-theme';
 import { exportCompleteBackup } from '@/services/backupService';
+import { confirmAction } from '@/utils/confirm';
 
 export default function ProfileScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const { t } = useLanguage();
   const { user, refreshProfile, updateProfile, logout } = useAuth();
-  const { parties, transactions, cashbookEntries, refreshLedger } =
-    useLedger();
+  const { customers, suppliers, sites, refreshLedger } = useLedger();
 
   const [isEditing, setIsEditing] = useState(false);
   const [name, setName] = useState(user?.name ?? '');
@@ -35,6 +39,7 @@ export default function ProfileScreen() {
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isBackingUp, setIsBackingUp] = useState(false);
+  const [isSeedingDemo, setIsSeedingDemo] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   useEffect(() => {
@@ -61,7 +66,7 @@ export default function ProfileScreen() {
     if (!name.trim() || !businessName.trim()) {
       setStatusMessage({
         type: 'error',
-        text: 'Owner name and business name are required.',
+        text: t('errOwnerAndBusinessRequired'),
       });
       return;
     }
@@ -73,13 +78,13 @@ export default function ProfileScreen() {
       setIsEditing(false);
       setStatusMessage({
         type: 'success',
-        text: 'Business profile saved offline.',
+        text: t('profileSavedOffline'),
       });
     } catch (err) {
       setStatusMessage({
         type: 'error',
         text:
-          err instanceof Error ? err.message : 'Failed to update profile.',
+          err instanceof Error ? err.message : t('errFailedUpdateProfile'),
       });
     } finally {
       setIsSaving(false);
@@ -94,17 +99,52 @@ export default function ProfileScreen() {
       const { filename } = await exportCompleteBackup(user);
       setStatusMessage({
         type: 'success',
-        text: `Complete ZIP backup ready (${filename}).`,
+        text: t('zipBackupReady', { filename }),
       });
     } catch (err) {
       setStatusMessage({
         type: 'error',
         text:
-          err instanceof Error ? err.message : 'Failed to create ZIP backup.',
+          err instanceof Error ? err.message : t('errFailedCreateBackup'),
       });
     } finally {
       setIsBackingUp(false);
     }
+  };
+
+  const handleLoadSampleData = () => {
+    if (!user) return;
+    confirmAction(
+      t('loadSampleDataConfirmTitle'),
+      t('loadSampleDataConfirmMsg'),
+      async () => {
+        setIsSeedingDemo(true);
+        setStatusMessage(null);
+        try {
+          const summary = await seedDemoDataForUser(user.id);
+          await refreshLedger();
+          setStatusMessage({
+            type: 'success',
+            text: t('sampleDataLoadedMsg', {
+              customers: summary.customers,
+              suppliers: summary.suppliers,
+              sites: summary.sites,
+              transactions: summary.transactions,
+              months: summary.monthsCovered,
+            }),
+          });
+        } catch (err) {
+          setStatusMessage({
+            type: 'error',
+            text:
+              err instanceof Error ? err.message : t('errFailedLoadSampleData'),
+          });
+        } finally {
+          setIsSeedingDemo(false);
+        }
+      },
+      { confirm: t('loadSampleDataAction') }
+    );
   };
 
   const handleLogout = async () => {
@@ -115,8 +155,8 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Profile & Settings"
-        subtitle="Offline SQLite storage • Data Management"
+        title={t('profileAndSettings')}
+        subtitle={t('profileHeaderSub')}
       />
 
       <KeyboardShiftScrollView
@@ -139,10 +179,10 @@ export default function ProfileScreen() {
             </View>
             <View style={styles.profileInfo}>
               <Text style={[styles.businessName, { color: theme.text }]}>
-                {user?.businessName ?? 'My Business'}
+                {user?.businessName ?? t('myBusinessFallback')}
               </Text>
               <Text style={[styles.ownerName, { color: theme.textSecondary }]}>
-                Owner: {user?.name ?? 'User'}
+                {t('ownerPrefix', { name: user?.name ?? t('userFallback') })}
               </Text>
               <Text style={[styles.phone, { color: theme.textSecondary }]}>
                 +91 {user?.number ?? '0000000000'}
@@ -172,7 +212,7 @@ export default function ProfileScreen() {
                   styles.editBtnText,
                   { color: isEditing ? theme.give : theme.primary },
                 ]}>
-                {isEditing ? 'Cancel' : 'Edit'}
+                {isEditing ? t('cancel') : t('edit')}
               </Text>
             </Pressable>
           </View>
@@ -210,19 +250,19 @@ export default function ProfileScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <FormInput
-                label="Owner Name"
+                label={t('ownerNameLabel')}
                 value={name}
                 onChangeText={setName}
-                placeholder="Enter owner name"
+                placeholder={t('enterOwnerNamePlaceholder')}
               />
               <FormInput
-                label="Business Name"
+                label={t('businessNameLabel')}
                 value={businessName}
                 onChangeText={setBusinessName}
-                placeholder="Enter business name"
+                placeholder={t('enterBusinessNamePlaceholder')}
               />
               <PrimaryButton
-                title={isSaving ? 'Saving...' : 'Save Business Profile'}
+                title={isSaving ? t('saving') : t('saveBusinessProfile')}
                 onPress={handleSaveProfile}
                 disabled={isSaving}
               />
@@ -235,32 +275,40 @@ export default function ProfileScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
             <View style={styles.statItem}>
-              <Text style={[styles.statValue, { color: theme.text }]}>{parties.length}</Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>Parties</Text>
+              <Text style={[styles.statValue, { color: theme.text }]}>{customers.length}</Text>
+              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
+                {t('customersStat')}
+              </Text>
             </View>
             <View style={[styles.divider, { backgroundColor: theme.border }]} />
             <View style={styles.statItem}>
               <Text style={[styles.statValue, { color: theme.text }]}>
-                {transactions.length}
+                {suppliers.length}
               </Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>Entries</Text>
+              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
+                {t('suppliersStat')}
+              </Text>
             </View>
             <View style={[styles.divider, { backgroundColor: theme.border }]} />
             <View style={styles.statItem}>
               <Text style={[styles.statValue, { color: theme.text }]}>
-                {cashbookEntries.length}
+                {sites.length}
               </Text>
-              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>Cashbook</Text>
+              <Text style={[styles.statLabel, { color: theme.textSecondary }]}>
+                {t('sitesStat')}
+              </Text>
             </View>
           </View>
+
+          <LanguagePicker />
 
           {/* Data Management Section */}
           <View style={styles.sectionBlock}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>
-              Data Management
+              {t('dataManagement')}
             </Text>
             <Text style={[styles.sectionSub, { color: theme.textSecondary }]}>
-              Offline SQLite export, WhatsApp CSV sharing, and full ZIP backup
+              {t('dataManagementSub')}
             </Text>
             <View
               style={[
@@ -277,10 +325,10 @@ export default function ProfileScreen() {
                   <AppIcon name="excel" size={20} color={theme.get} />
                   <View style={styles.menuTextBlock}>
                     <Text style={[styles.menuText, { color: theme.text }]}>
-                      Export Reports
+                      {t('exportReportsTitle')}
                     </Text>
                     <Text style={[styles.menuHint, { color: theme.textSecondary }]}>
-                      Share Customers, Transactions & Cashbook CSV via WhatsApp
+                      {t('exportReportsHint')}
                     </Text>
                   </View>
                 </View>
@@ -301,11 +349,11 @@ export default function ProfileScreen() {
                   <View style={styles.menuTextBlock}>
                     <Text style={[styles.menuText, { color: theme.text }]}>
                       {isBackingUp
-                        ? 'Creating ZIP Backup...'
-                        : 'Export Complete Backup'}
+                        ? t('creatingZipBackup')
+                        : t('exportCompleteBackupTitle')}
                     </Text>
                     <Text style={[styles.menuHint, { color: theme.textSecondary }]}>
-                      Save or share full account ZIP (manifest + all CSVs, no passwords)
+                      {t('exportCompleteBackupHint')}
                     </Text>
                   </View>
                 </View>
@@ -324,10 +372,10 @@ export default function ProfileScreen() {
                   <AppIcon name="receipt" size={20} color={theme.primary} />
                   <View style={styles.menuTextBlock}>
                     <Text style={[styles.menuText, { color: theme.text }]}>
-                      Import CSV
+                      {t('importCsvTitle')}
                     </Text>
                     <Text style={[styles.menuHint, { color: theme.textSecondary }]}>
-                      Preview, validate & transfer CSV from Downloads or WhatsApp
+                      {t('importCsvHint')}
                     </Text>
                   </View>
                 </View>
@@ -346,10 +394,35 @@ export default function ProfileScreen() {
                   <AppIcon name="store" size={20} color={theme.warning} />
                   <View style={styles.menuTextBlock}>
                     <Text style={[styles.menuText, { color: theme.text }]}>
-                      Restore Backup
+                      {t('restoreBackupTitle')}
                     </Text>
                     <Text style={[styles.menuHint, { color: theme.textSecondary }]}>
-                      Validate & restore a ZIP backup into this account safely
+                      {t('restoreBackupHint')}
+                    </Text>
+                  </View>
+                </View>
+                <AppIcon name="chevronRight" size={18} color={theme.textSecondary} />
+              </Pressable>
+
+              <View style={[styles.menuDivider, { backgroundColor: theme.border }]} />
+
+              <Pressable
+                onPress={handleLoadSampleData}
+                disabled={isSeedingDemo}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  { opacity: isSeedingDemo ? 0.5 : pressed ? 0.7 : 1 },
+                ]}>
+                <View style={styles.menuLeft}>
+                  <AppIcon name="chart" size={20} color={theme.primary} />
+                  <View style={styles.menuTextBlock}>
+                    <Text style={[styles.menuText, { color: theme.text }]}>
+                      {isSeedingDemo
+                        ? t('loadingSampleData')
+                        : t('loadSampleDataTitle')}
+                    </Text>
+                    <Text style={[styles.menuHint, { color: theme.textSecondary }]}>
+                      {t('loadSampleDataHint')}
                     </Text>
                   </View>
                 </View>
@@ -360,7 +433,7 @@ export default function ProfileScreen() {
 
           <View style={styles.sectionBlock}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>
-              Business Tools
+              {t('businessTools')}
             </Text>
             <View
               style={[
@@ -376,7 +449,7 @@ export default function ProfileScreen() {
                 <View style={styles.menuLeft}>
                   <AppIcon name="chart" size={20} color={theme.primary} />
                   <Text style={[styles.menuText, { color: theme.text }]}>
-                    View Business Reports
+                    {t('viewBusinessReports')}
                   </Text>
                 </View>
                 <AppIcon name="chevronRight" size={18} color={theme.textSecondary} />
@@ -393,7 +466,24 @@ export default function ProfileScreen() {
                 <View style={styles.menuLeft}>
                   <AppIcon name="add" size={20} color={theme.primary} />
                   <Text style={[styles.menuText, { color: theme.text }]}>
-                    Add Customer / Supplier
+                    {t('addCustomerSupplier')}
+                  </Text>
+                </View>
+                <AppIcon name="chevronRight" size={18} color={theme.textSecondary} />
+              </Pressable>
+
+              <View style={[styles.menuDivider, { backgroundColor: theme.border }]} />
+
+              <Pressable
+                onPress={() => router.push('/site/add')}
+                style={({ pressed }) => [
+                  styles.menuRow,
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}>
+                <View style={styles.menuLeft}>
+                  <AppIcon name="site" size={20} color={theme.primary} />
+                  <Text style={[styles.menuText, { color: theme.text }]}>
+                    {t('addBuilderSite')}
                   </Text>
                 </View>
                 <AppIcon name="chevronRight" size={18} color={theme.textSecondary} />
@@ -401,7 +491,7 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          <PrimaryButton title="Logout" variant="give" onPress={handleLogout} />
+          <PrimaryButton title={t('logout')} variant="give" onPress={handleLogout} />
         </View>
       </KeyboardShiftScrollView>
     </View>
@@ -426,11 +516,12 @@ const styles = StyleSheet.create({
     gap: Spacing.three,
   },
   editBtn: {
+    flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: Radius.full,
   },
   editBtnText: {
@@ -440,20 +531,22 @@ const styles = StyleSheet.create({
   profileCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.three,
+    gap: Spacing.two + 4,
     borderWidth: 1,
     borderRadius: Radius.lg,
     padding: Spacing.three,
   },
   storeBadge: {
-    width: 56,
-    height: 56,
+    flexShrink: 0,
+    width: 48,
+    height: 48,
     borderRadius: Radius.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   profileInfo: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   businessName: {
@@ -490,15 +583,19 @@ const styles = StyleSheet.create({
   },
   statItem: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
+    paddingHorizontal: 4,
     gap: 2,
   },
   statValue: {
     fontSize: 18,
     fontWeight: '700',
+    textAlign: 'center',
   },
   statLabel: {
     fontSize: 11,
+    textAlign: 'center',
   },
   divider: {
     width: 1,
@@ -529,12 +626,14 @@ const styles = StyleSheet.create({
   },
   menuLeft: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
   menuTextBlock: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   menuText: {

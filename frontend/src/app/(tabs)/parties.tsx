@@ -1,5 +1,9 @@
-import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import {
+  useFocusEffect,
+  useLocalSearchParams,
+  useRouter,
+} from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
@@ -16,26 +20,52 @@ import { SummaryCard } from '@/components/khatabook/SummaryCard';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
+import { seedDemoDataForUser } from '@/db/seedDemoData';
 import { useTheme } from '@/hooks/use-theme';
-
-type FilterMode = 'all' | 'customer' | 'supplier';
-
-const FILTERS: { key: FilterMode; label: string }[] = [
-  { key: 'all', label: 'All Parties' },
-  { key: 'customer', label: 'Customers' },
-  { key: 'supplier', label: 'Suppliers' },
-];
+import { PartyType } from '@/types/khatabook';
+import { formatCurrency } from '@/utils/format';
 
 export default function PartiesScreen() {
   const theme = useTheme();
   const router = useRouter();
+  const params = useLocalSearchParams<{ segment?: string }>();
   const { user } = useAuth();
-  const { parties, getPartyBalance, totals, isLoading, refreshLedger } =
-    useLedger();
+  const { t } = useLanguage();
+  const {
+    parties,
+    customers,
+    suppliers,
+    sites,
+    getPartyBalance,
+    totals,
+    isLoading,
+    refreshLedger,
+  } = useLedger();
 
+  const [segment, setSegment] = useState<PartyType>(() =>
+    params.segment === 'supplier' ? 'supplier' : 'customer'
+  );
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterMode>('all');
+  const [isSeedingDemo, setIsSeedingDemo] = useState(false);
+
+  const handleLoadSampleData = async () => {
+    if (!user?.id || isSeedingDemo) return;
+    setIsSeedingDemo(true);
+    try {
+      await seedDemoDataForUser(user.id);
+      await refreshLedger();
+    } finally {
+      setIsSeedingDemo(false);
+    }
+  };
+
+  useEffect(() => {
+    if (params.segment === 'supplier' || params.segment === 'customer') {
+      setSegment(params.segment);
+    }
+  }, [params.segment]);
 
   useFocusEffect(
     useCallback(() => {
@@ -43,32 +73,184 @@ export default function PartiesScreen() {
     }, [refreshLedger])
   );
 
-  const filteredParties = useMemo(() => {
+  const isSupplierTab = segment === 'supplier';
+  const activeList = isSupplierTab ? suppliers : customers;
+
+  const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return parties.filter((party) => {
-      const matchesFilter = filter === 'all' || party.type === filter;
-      const matchesQuery =
-        !q || party.name.toLowerCase().includes(q) || party.phone.includes(q);
-      return matchesFilter && matchesQuery;
-    });
-  }, [parties, filter, query]);
+    if (!q) return activeList;
+    return activeList.filter(
+      (p) => p.name.toLowerCase().includes(q) || p.phone.includes(q)
+    );
+  }, [activeList, query]);
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title={user?.businessName ?? 'MyKhata'}
-        subtitle={`${parties.length} total parties • Offline SQLite`}
+        title={user?.businessName ?? t('appName')}
+        subtitle={t('partiesHeaderSub', {
+          customers: customers.length,
+          suppliers: suppliers.length,
+        })}
       />
 
       <View style={styles.body}>
-        <SummaryCard
-          leftLabel="You will get"
-          leftAmount={totals.youWillGet}
-          leftTone="get"
-          rightLabel="You will give"
-          rightAmount={totals.youWillGive}
-          rightTone="give"
-        />
+        <View
+          style={[
+            styles.segmentBar,
+            { backgroundColor: theme.surface, borderColor: theme.border },
+          ]}>
+          <Pressable
+            onPress={() => {
+              setSegment('customer');
+              setQuery('');
+            }}
+            style={[
+              styles.segmentBtn,
+              !isSupplierTab && { backgroundColor: theme.primary },
+            ]}>
+            <AppIcon
+              name="parties"
+              size={16}
+              color={!isSupplierTab ? theme.primaryText : theme.textSecondary}
+            />
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+              style={[
+                styles.segmentText,
+                {
+                  color: !isSupplierTab
+                    ? theme.primaryText
+                    : theme.textSecondary,
+                },
+              ]}>
+              {t('tabCustomers')} ({customers.length})
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setSegment('supplier');
+              setQuery('');
+            }}
+            style={[
+              styles.segmentBtn,
+              isSupplierTab && { backgroundColor: theme.primary },
+            ]}>
+            <AppIcon
+              name="supplier"
+              size={16}
+              color={isSupplierTab ? theme.primaryText : theme.textSecondary}
+            />
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+              style={[
+                styles.segmentText,
+                {
+                  color: isSupplierTab
+                    ? theme.primaryText
+                    : theme.textSecondary,
+                },
+              ]}>
+              {t('tabSuppliers')} ({suppliers.length})
+            </Text>
+          </Pressable>
+        </View>
+
+        {isSupplierTab ? (
+          <>
+            <View
+              style={[
+                styles.supplierBanner,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.summaryLabel, { color: theme.textSecondary }]}>
+                  {t('totalPaidToSuppliers')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[styles.summaryValue, { color: theme.primary }]}>
+                  {formatCurrency(totals.totalPaidToSuppliers)}
+                </Text>
+              </View>
+              <View
+                style={[styles.countPill, { backgroundColor: theme.primaryLight }]}>
+                <AppIcon name="supplier" size={16} color={theme.primary} />
+                <Text style={[styles.countPillText, { color: theme.primary }]}>
+                  {t('activeCount', { count: suppliers.length })}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.supplierActionRow}>
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/transaction/add',
+                    params: { partyType: 'supplier', type: 'got' },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.supplierActionBtn,
+                  {
+                    backgroundColor: theme.giveLight,
+                    borderColor: theme.give,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}>
+                <AppIcon name="arrowDown" size={16} color={theme.give} />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                  style={[styles.supplierActionText, { color: theme.give }]}>
+                  {t('purchaseBtn')}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/transaction/add',
+                    params: { partyType: 'supplier', type: 'gave' },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.supplierActionBtn,
+                  {
+                    backgroundColor: theme.getLight,
+                    borderColor: theme.get,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}>
+                <AppIcon name="arrowUp" size={16} color={theme.get} />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                  style={[styles.supplierActionText, { color: theme.get }]}>
+                  {t('paymentBtn')}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <SummaryCard
+            leftLabel={t('youWillGet')}
+            leftAmount={totals.youWillGet}
+            leftTone="get"
+            rightLabel={t('youWillGive')}
+            rightAmount={totals.youWillGive}
+            rightTone="give"
+          />
+        )}
 
         <View
           style={[
@@ -77,42 +259,21 @@ export default function PartiesScreen() {
           ]}>
           <AppIcon name="search" size={18} color={theme.textSecondary} />
           <TextInput
-            placeholder="Search customer or supplier..."
+            placeholder={
+              isSupplierTab
+                ? t('searchSupplierPlaceholder')
+                : t('searchCustomerPlaceholder')
+            }
             placeholderTextColor={theme.textSecondary}
             value={query}
             onChangeText={setQuery}
+            disableFullscreenUI
             style={[styles.searchInput, { color: theme.text }]}
           />
         </View>
 
-        <View style={styles.filterRow}>
-          {FILTERS.map((item) => {
-            const active = filter === item.key;
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => setFilter(item.key)}
-                style={[
-                  styles.filterChip,
-                  {
-                    backgroundColor: active ? theme.primary : theme.surface,
-                    borderColor: active ? theme.primary : theme.border,
-                  },
-                ]}>
-                <Text
-                  style={[
-                    styles.filterText,
-                    { color: active ? theme.primaryText : theme.textSecondary },
-                  ]}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
         <FlatList
-          data={filteredParties}
+          data={filteredList}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
@@ -144,11 +305,37 @@ export default function PartiesScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <Text style={[styles.emptyTitle, { color: theme.text }]}>
-                {isLoading ? 'Loading parties...' : 'No parties found'}
+                {isLoading
+                  ? isSupplierTab
+                    ? t('loadingSuppliers')
+                    : t('loadingCustomers')
+                  : isSupplierTab
+                    ? t('noSuppliersFound')
+                    : t('noCustomersFound')}
               </Text>
               <Text style={[styles.emptySubtitle, { color: theme.textSecondary }]}>
-                Tap Add Party below to record your first customer or supplier.
+                {isSupplierTab ? t('tapAddSupplier') : t('tapAddCustomer')}
               </Text>
+              {!isLoading && parties.length === 0 && sites.length === 0 ? (
+                <Pressable
+                  onPress={handleLoadSampleData}
+                  disabled={isSeedingDemo}
+                  style={({ pressed }) => [
+                    styles.seedDemoBtn,
+                    {
+                      borderColor: theme.primary,
+                      backgroundColor: theme.primaryLight,
+                      opacity: isSeedingDemo ? 0.5 : pressed ? 0.8 : 1,
+                    },
+                  ]}>
+                  <AppIcon name="chart" size={16} color={theme.primary} />
+                  <Text style={[styles.seedDemoText, { color: theme.primary }]}>
+                    {isSeedingDemo
+                      ? t('loadingSampleData')
+                      : t('loadSampleDataTitle')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           }
         />
@@ -156,7 +343,12 @@ export default function PartiesScreen() {
 
       <View style={styles.fabContainer} pointerEvents="box-none">
         <Pressable
-          onPress={() => router.push('/party/add')}
+          onPress={() =>
+            router.push({
+              pathname: '/party/add',
+              params: { type: segment },
+            })
+          }
           style={({ pressed }) => [
             styles.addBottomBtn,
             {
@@ -166,7 +358,7 @@ export default function PartiesScreen() {
           ]}>
           <AppIcon name="add" size={20} color={theme.primaryText} />
           <Text style={[styles.addBottomBtnText, { color: theme.primaryText }]}>
-            Add Party
+            {isSupplierTab ? t('addSupplier') : t('addCustomer')}
           </Text>
         </Pressable>
       </View>
@@ -186,6 +378,83 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.three,
     gap: Spacing.two + 4,
+  },
+  segmentBar: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderRadius: Radius.lg,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+  },
+  segmentText: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  supplierBanner: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: Radius.lg,
+    padding: Spacing.three,
+  },
+  summaryLabel: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  summaryValue: {
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  countPill: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
+  },
+  countPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  supplierActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  supplierActionBtn: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: 8,
+    paddingVertical: 11,
+  },
+  supplierActionText: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '800',
   },
   fabContainer: {
     position: 'absolute',
@@ -227,20 +496,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     paddingVertical: 8,
   },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  filterChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: Radius.full,
-    borderWidth: 1,
-  },
-  filterText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
   listContent: {
     gap: 10,
     paddingBottom: 92,
@@ -260,5 +515,19 @@ const styles = StyleSheet.create({
   emptySubtitle: {
     fontSize: 13,
     textAlign: 'center',
+  },
+  seedDemoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: Radius.full,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    marginTop: 8,
+  },
+  seedDemoText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

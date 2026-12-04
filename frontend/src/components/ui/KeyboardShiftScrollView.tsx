@@ -39,24 +39,31 @@ export function useKeyboardShift() {
   return useContext(KeyboardShiftContext);
 }
 
-function getKeyboardTopFromMetrics(): number | null {
+function getKeyboardMetricsSnapshot(): { topY: number; height: number } | null {
   const metrics = Keyboard.metrics?.();
   if (!metrics || metrics.height <= 0) return null;
   const winHeight = Dimensions.get('window').height;
-  return metrics.screenY > 0
-    ? metrics.screenY
-    : winHeight - metrics.height;
+  const topY =
+    metrics.screenY > 0 ? metrics.screenY : winHeight - metrics.height;
+  return { topY, height: metrics.height };
 }
 
 /**
- * Measures how many pixels the soft keyboard overlaps the given container
- * on screen so Android/iOS views move cleanly above the keyboard without
- * double-padding when system adjustResize is already active.
+ * Measures how many pixels the soft keyboard actually overlaps the container,
+ * avoiding double-shrinking when Android `adjustResize` or iOS keyboard
+ * insets already shrink the visible viewport.
  */
-export function useKeyboardOverlap(extraGap = 35) {
+export function useKeyboardOverlap(
+  extraGap = 0,
+  options?: { inModal?: boolean }
+) {
+  const inModal = options?.inModal ?? false;
   const containerRef = useRef<ViewInstance>(null);
   const keyboardTopRef = useRef<number | null>(null);
+  const keyboardHeightRef = useRef<number>(0);
+  const baselineWinHeightRef = useRef<number>(Dimensions.get('window').height);
   const [bottomOverlap, setBottomOverlap] = useState(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const recomputeOverlap = useCallback(
     (keyboardTop: number | null) => {
@@ -65,9 +72,36 @@ export function useKeyboardOverlap(extraGap = 35) {
         return;
       }
 
+      if (!inModal && Platform.OS === 'ios') {
+        setBottomOverlap(0);
+        return;
+      }
+
+      const kbHeight = keyboardHeightRef.current;
+      const currentWinHeight = Dimensions.get('window').height;
+      const windowShrunkBy = Math.max(
+        0,
+        baselineWinHeightRef.current - currentWinHeight
+      );
+
+      // When Android `softwareKeyboardLayoutMode: "resize"` shrinks the window,
+      // adding manual paddingBottom on top of adjustResize crushes the view.
+      if (
+        !inModal &&
+        Platform.OS === 'android' &&
+        kbHeight > 0 &&
+        windowShrunkBy >= kbHeight * 0.45
+      ) {
+        setBottomOverlap(0);
+        return;
+      }
+
       if (!containerRef.current) {
-        const winHeight = Dimensions.get('window').height;
-        setBottomOverlap(Math.max(0, winHeight - keyboardTop + extraGap));
+        const fallbackOverlap = Math.max(
+          0,
+          Math.min(kbHeight || currentWinHeight, currentWinHeight - keyboardTop)
+        );
+        setBottomOverlap(fallbackOverlap > 4 ? fallbackOverlap + extraGap : 0);
         return;
       }
 
@@ -75,26 +109,37 @@ export function useKeyboardOverlap(extraGap = 35) {
         if (height <= 0) return;
         const containerBottom = y + height;
         const rawOverlap = containerBottom - keyboardTop;
-        setBottomOverlap(rawOverlap > 0 ? rawOverlap + extraGap : extraGap);
+        if (rawOverlap <= 4) {
+          setBottomOverlap(0);
+          return;
+        }
+        const capped =
+          kbHeight > 0 ? Math.min(rawOverlap, kbHeight) : rawOverlap;
+        setBottomOverlap(capped + extraGap);
       });
     },
-    [extraGap]
+    [extraGap, inModal]
   );
 
   const syncWithMetrics = useCallback(() => {
     if (Platform.OS === 'web') return null;
-    const topY = getKeyboardTopFromMetrics();
-    if (topY !== null) {
-      keyboardTopRef.current = topY;
-      recomputeOverlap(topY);
+    const snap = getKeyboardMetricsSnapshot();
+    if (snap) {
+      keyboardTopRef.current = snap.topY;
+      keyboardHeightRef.current = snap.height;
+      setKeyboardHeight(snap.height);
+      recomputeOverlap(snap.topY);
+      return snap.topY;
     }
-    return topY;
+    if (keyboardTopRef.current === null) {
+      baselineWinHeightRef.current = Dimensions.get('window').height;
+    }
+    return null;
   }, [recomputeOverlap]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return undefined;
 
-    // Catch keyboards already open on mount (e.g. from autoFocus during modal slide)
     const mountTimer = setTimeout(() => {
       syncWithMetrics();
     }, 60);
@@ -106,16 +151,27 @@ export function useKeyboardOverlap(extraGap = 35) {
 
     const onShow = (e: KeyboardEvent) => {
       const winHeight = Dimensions.get('window').height;
+      const kbH = e.endCoordinates.height;
       const topY =
         e.endCoordinates.screenY > 0
           ? e.endCoordinates.screenY
-          : winHeight - e.endCoordinates.height;
+          : winHeight - kbH;
+      keyboardHeightRef.current = kbH;
       keyboardTopRef.current = topY;
+      setKeyboardHeight(kbH);
       recomputeOverlap(topY);
+      setTimeout(() => {
+        if (keyboardTopRef.current !== null) {
+          recomputeOverlap(keyboardTopRef.current);
+        }
+      }, 90);
     };
 
     const onHide = () => {
+      keyboardHeightRef.current = 0;
       keyboardTopRef.current = null;
+      baselineWinHeightRef.current = Dimensions.get('window').height;
+      setKeyboardHeight(0);
       setBottomOverlap(0);
     };
 
@@ -131,6 +187,7 @@ export function useKeyboardOverlap(extraGap = 35) {
   return {
     containerRef,
     bottomOverlap,
+    keyboardHeight,
     keyboardTopRef,
     recomputeOverlap,
     syncWithMetrics,
@@ -147,7 +204,7 @@ export function KeyboardShiftScrollView({
   children,
   containerStyle,
   contentContainerStyle,
-  extraScrollSpace = 96,
+  extraScrollSpace = 20,
   onScroll,
   ...rest
 }: KeyboardShiftScrollViewProps) {
@@ -159,7 +216,7 @@ export function KeyboardShiftScrollView({
     keyboardTopRef,
     recomputeOverlap,
     syncWithMetrics,
-  } = useKeyboardOverlap(35);
+  } = useKeyboardOverlap(0, { inModal: false });
 
   const ensureInputVisible = useCallback(
     (explicitTarget?: TextInputInstance | null) => {
@@ -195,7 +252,7 @@ export function KeyboardShiftScrollView({
     const sub = Keyboard.addListener(showEvent, () => {
       setTimeout(() => {
         ensureInputVisible(null);
-      }, 90);
+      }, 110);
     });
     return () => sub.remove();
   }, [ensureInputVisible]);
@@ -205,7 +262,7 @@ export function KeyboardShiftScrollView({
       syncWithMetrics();
       setTimeout(() => {
         ensureInputVisible(target);
-      }, 100);
+      }, 110);
     },
     [ensureInputVisible, syncWithMetrics]
   );
@@ -236,13 +293,13 @@ export function KeyboardShiftScrollView({
           ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          automaticallyAdjustKeyboardInsets
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
           scrollEventThrottle={16}
           onScroll={handleScroll}
           contentContainerStyle={contentContainerStyle}
           {...rest}>
           {children}
-          {bottomOverlap > 0 ? <View style={{ height: 96 }} /> : null}
+          {bottomOverlap > 0 ? <View style={{ height: 24 }} /> : null}
         </ScrollView>
       </View>
     </KeyboardShiftContext.Provider>

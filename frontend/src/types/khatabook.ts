@@ -32,6 +32,10 @@ export interface Transaction {
   paymentMethod?: PaymentMethod;
   note: string;
   date: string;
+  siteId?: string;
+  billUri?: string;
+  billName?: string;
+  billMime?: string;
 }
 
 export interface CashbookEntry {
@@ -81,13 +85,59 @@ export interface FrequentPartyItem {
   totalAmount: number;
 }
 
+export interface Site {
+  id: string;
+  userId?: string;
+  customerId: string;
+  name: string;
+  location: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SiteEntry {
+  id: string;
+  userId?: string;
+  siteId: string;
+  customerId: string;
+  type?: TransactionType;
+  transactionId?: string;
+  amount: number;
+  note: string;
+  billUri: string;
+  billName: string;
+  billMime: string;
+  date: string;
+}
+
+export type ReportScope =
+  | 'all'
+  | 'all_customers'
+  | 'customer'
+  | 'all_suppliers'
+  | 'supplier'
+  | 'site';
+
+export type PartyReportMode = 'overall' | 'site_wise';
+export type SiteReportSubFilter = 'all' | 'customer' | 'supplier';
+
+export interface ReportFilterSpec {
+  scope: ReportScope;
+  partyId?: string;
+  siteId?: string;
+  reportMode?: PartyReportMode;
+  siteSubFilter?: SiteReportSubFilter;
+}
+
 export type ExportPeriod = 'today' | 'weekly' | 'monthly' | 'yearly' | 'all';
 
 export type CsvEntityType =
   | 'customers'
   | 'transactions'
   | 'payments'
-  | 'products';
+  | 'products'
+  | 'sites'
+  | 'site_entries';
 
 export interface BackupManifest {
   app: 'MyKhata';
@@ -100,5 +150,8 @@ export interface BackupManifest {
     transactions: number;
     payments: number;
     products: number;
+    sites?: number;
+    siteEntries?: number;
+    attachments?: number;
   };
 }

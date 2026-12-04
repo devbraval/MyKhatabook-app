@@ -9,6 +9,7 @@ import {
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { Radius, Spacing } from '@/constants/theme';
+import { useLanguage } from '@/context/LanguageContext';
 import { useTheme } from '@/hooks/use-theme';
 import { formatShortDate } from '@/utils/format';
 
@@ -17,22 +18,6 @@ interface DatePickerFieldProps {
   valueIso: string;
   onChangeIso: (iso: string) => void;
 }
-
-const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-const MONTHS = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
 
 function toNoonLocalIso(year: number, monthIndex: number, day: number): string {
   return new Date(year, monthIndex, day, 12, 0, 0, 0).toISOString();
@@ -57,11 +42,13 @@ function offsetDaysNoonIso(daysBack: number): string {
 }
 
 export function DatePickerField({
-  label = 'Entry Date',
+  label,
   valueIso,
   onChangeIso,
 }: DatePickerFieldProps) {
   const theme = useTheme();
+  const { language, t, dict } = useLanguage();
+  const resolvedLabel = label ?? t('entryDate');
   const parsedValue = useMemo(() => {
     const d = new Date(valueIso);
     return Number.isNaN(d.getTime()) ? new Date() : d;
@@ -114,7 +101,7 @@ export function DatePickerField({
 
   return (
     <View style={styles.wrapper}>
-      <Text style={[styles.label, { color: theme.text }]}>{label}</Text>
+      <Text style={[styles.label, { color: theme.text }]}>{resolvedLabel}</Text>
 
       <View style={styles.row}>
         <Pressable
@@ -136,7 +123,7 @@ export function DatePickerField({
                   selectedKey === todayKey ? theme.primary : theme.textSecondary,
               },
             ]}>
-            Today
+            {t('today')}
           </Text>
         </Pressable>
 
@@ -163,7 +150,7 @@ export function DatePickerField({
                     : theme.textSecondary,
               },
             ]}>
-            Yesterday
+            {t('yesterday')}
           </Text>
         </Pressable>
 
@@ -181,8 +168,10 @@ export function DatePickerField({
             },
           ]}>
           <AppIcon name="calendar" size={16} color={theme.primary} />
-          <Text style={[styles.dateBtnText, { color: theme.text }]}>
-            {formatShortDate(parsedValue.toISOString())}
+          <Text
+            style={[styles.dateBtnText, { color: theme.text }]}
+            numberOfLines={1}>
+            {formatShortDate(parsedValue.toISOString(), language)}
           </Text>
           <AppIcon name="chevronRight" size={15} color={theme.textSecondary} />
         </Pressable>
@@ -214,7 +203,7 @@ export function DatePickerField({
               </Pressable>
 
               <Text style={[styles.calTitle, { color: theme.text }]}>
-                {MONTHS[viewMonth]} {viewYear}
+                {dict.monthsFull[viewMonth]} {viewYear}
               </Text>
 
               <Pressable
@@ -229,7 +218,7 @@ export function DatePickerField({
             </View>
 
             <View style={styles.weekRow}>
-              {WEEKDAYS.map((wd) => (
+              {dict.weekdaysShort.map((wd) => (
                 <Text
                   key={wd}
                   style={[styles.weekCell, { color: theme.textSecondary }]}>
@@ -291,7 +280,7 @@ export function DatePickerField({
                   { backgroundColor: theme.primaryLight },
                 ]}>
                 <Text style={[styles.footerBtnText, { color: theme.primary }]}>
-                  Jump to Today
+                  {t('jumpToToday')}
                 </Text>
               </Pressable>
               <Pressable
@@ -302,7 +291,7 @@ export function DatePickerField({
                 ]}>
                 <Text
                   style={[styles.footerBtnText, { color: theme.textSecondary }]}>
-                  Close
+                  {t('close')}
                 </Text>
               </Pressable>
             </View>
@@ -331,7 +320,7 @@ const styles = StyleSheet.create({
   quickChip: {
     borderWidth: 1,
     borderRadius: Radius.full,
-    paddingHorizontal: 13,
+    paddingHorizontal: 11,
     paddingVertical: 9,
   },
   quickChipText: {
@@ -340,14 +329,14 @@ const styles = StyleSheet.create({
   },
   dateBtn: {
     flex: 1,
-    minWidth: 140,
+    minWidth: 125,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     borderWidth: 1,
     borderRadius: Radius.md,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 9,
   },
   dateBtnText: {

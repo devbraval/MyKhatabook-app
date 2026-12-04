@@ -8,32 +8,36 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { LanguagePicker } from '@/components/khatabook/LanguagePicker';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { FormInput } from '@/components/ui/FormInput';
 import { KeyboardShiftScrollView } from '@/components/ui/KeyboardShiftScrollView';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function LoginScreen() {
   const theme = useTheme();
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, loginDemo } = useAuth();
+  const { t } = useLanguage();
 
   const [number, setNumber] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDemoLoading, setIsDemoLoading] = useState(false);
 
   const handleLogin = async () => {
     const cleanedNumber = number.replace(/\D/g, '');
     if (cleanedNumber.length < 10) {
-      setError('Please enter a valid 10-digit mobile number.');
+      setError(t('errValidPhone'));
       return;
     }
     if (password.trim().length < 4) {
-      setError('Password must be at least 4 characters.');
+      setError(t('errPasswordMin'));
       return;
     }
 
@@ -43,9 +47,22 @@ export default function LoginScreen() {
       await login({ number: cleanedNumber, password });
       router.replace('/(tabs)/parties');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+      setError(err instanceof Error ? err.message : t('errUnableSignIn'));
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    setIsDemoLoading(true);
+    setError('');
+    try {
+      await loginDemo();
+      router.replace('/(tabs)/parties');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('errFailedLoadSampleData'));
+    } finally {
+      setIsDemoLoading(false);
     }
   };
 
@@ -54,16 +71,24 @@ export default function LoginScreen() {
       <KeyboardShiftScrollView
         contentContainerStyle={styles.scrollContent}>
           <View style={styles.container}>
+            <View style={styles.langRow}>
+              <LanguagePicker compact />
+            </View>
+
             <View style={styles.brandHeader}>
               <View style={[styles.logoBox, { backgroundColor: theme.primaryLight }]}>
                 <AppIcon name="cashbook" size={28} color={theme.primary} />
               </View>
-              <Text style={[styles.brandName, { color: theme.primary }]}>MyKhata</Text>
+              <Text style={[styles.brandName, { color: theme.primary }]}>
+                {t('appName')}
+              </Text>
             </View>
 
-            <Text style={[styles.title, { color: theme.text }]}>Welcome back</Text>
+            <Text style={[styles.title, { color: theme.text }]}>
+              {t('welcomeBack')}
+            </Text>
             <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-              Sign in with your mobile number to manage your offline business khata.
+              {t('signInSubtitle')}
             </Text>
 
             <View
@@ -72,9 +97,9 @@ export default function LoginScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <FormInput
-                label="Mobile Number"
+                label={t('mobileNumber')}
                 prefix="+91"
-                placeholder="Enter 10-digit number"
+                placeholder={t('enter10Digit')}
                 value={number}
                 onChangeText={setNumber}
                 keyboardType="phone-pad"
@@ -82,8 +107,8 @@ export default function LoginScreen() {
               />
 
               <FormInput
-                label="Password"
-                placeholder="Enter your password"
+                label={t('password')}
+                placeholder={t('enterPassword')}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -92,20 +117,28 @@ export default function LoginScreen() {
               {error ? <Text style={[styles.errorText, { color: theme.give }]}>{error}</Text> : null}
 
               <PrimaryButton
-                title={isSubmitting ? 'Signing in...' : 'Login to Khata'}
+                title={isSubmitting ? t('signingIn') : t('loginToKhata')}
                 onPress={handleLogin}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isDemoLoading}
+              />
+
+              <PrimaryButton
+                title={isDemoLoading ? t('signingInDemo') : t('tryDemoAccount')}
+                variant="outline"
+                onPress={handleDemoLogin}
+                disabled={isSubmitting || isDemoLoading}
+                style={styles.demoBtn}
               />
             </View>
 
             <View style={styles.footerRow}>
               <Text style={[styles.footerText, { color: theme.textSecondary }]}>
-                New to MyKhata?{' '}
+                {t('newToMyKhata')}
               </Text>
               <Link href="/(auth)/register" asChild>
                 <Pressable>
                   <Text style={[styles.footerLink, { color: theme.primary }]}>
-                    Create Business Account
+                    {t('createBusinessAccount')}
                   </Text>
                 </Pressable>
               </Link>
@@ -126,13 +159,16 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: Spacing.four,
+    padding: Spacing.three,
     paddingBottom: Spacing.five,
   },
   container: {
     width: '100%',
     maxWidth: MaxContentWidth / 1.5,
     alignSelf: 'center',
+  },
+  langRow: {
+    marginBottom: Spacing.three,
   },
   brandHeader: {
     flexDirection: 'row',
@@ -152,7 +188,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   title: {
-    fontSize: 28,
+    fontSize: 25,
     fontWeight: '700',
     marginBottom: 6,
   },
@@ -171,10 +207,15 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     marginBottom: Spacing.two,
   },
+  demoBtn: {
+    marginTop: 10,
+  },
   footerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 4,
     marginTop: Spacing.four,
   },
   footerText: {

@@ -3,6 +3,9 @@ import {
   MonthlyBreakdownItem,
   Party,
   PaymentMethodTotals,
+  ReportFilterSpec,
+  Site,
+  SiteEntry,
   Transaction,
   UserProfile,
 } from '@/types/khatabook';
@@ -427,6 +430,11 @@ export function buildPdfReportBytes(params: {
   user: UserProfile;
   periodLabel: string;
   scope?: PdfReportScope;
+  reportFilter?: ReportFilterSpec;
+  scopeLabel?: string;
+  sites?: Site[];
+  siteEntries?: SiteEntry[];
+  sitesTotalAmount?: number;
   summary: {
     youWillGet: number;
     youWillGive: number;
@@ -456,6 +464,11 @@ export function buildPdfReportBytes(params: {
     user,
     periodLabel,
     scope = 'all',
+    reportFilter,
+    scopeLabel,
+    sites = [],
+    siteEntries = [],
+    sitesTotalAmount = 0,
     summary,
     cashbookSummary,
     paymentMethodBreakdown,
@@ -468,7 +481,10 @@ export function buildPdfReportBytes(params: {
   } = params;
 
   const includeParties = scope === 'parties' || scope === 'all';
-  const includeCashbook = scope === 'cashbook' || scope === 'all';
+  const includeCashbook =
+    (scope === 'cashbook' || scope === 'all') && !reportFilter;
+  const isSinglePartyReport =
+    reportFilter?.scope === 'customer' || reportFilter?.scope === 'supplier';
   const cbMethodBreakdown = cashbookPaymentMethodBreakdown ?? paymentMethodBreakdown;
   const cbMonthlyBreakdown = cashbookMonthlyBreakdown ?? monthlyBreakdown;
 
@@ -476,11 +492,16 @@ export function buildPdfReportBytes(params: {
   for (const party of parties) {
     partyById[party.id] = party;
   }
+  const siteById: Record<string, Site> = {};
+  for (const s of sites) {
+    siteById[s.id] = s;
+  }
 
   const pdf = new StyledPdfCanvas(user.businessName);
 
-  const titleText =
-    scope === 'parties'
+  const titleText = reportFilter
+    ? `MYKHATA ${(scopeLabel ?? 'REPORT').toUpperCase()}`
+    : scope === 'parties'
       ? 'MYKHATA PARTIES REPORT'
       : scope === 'cashbook'
         ? 'MYKHATA CASHBOOK REPORT'
@@ -488,20 +509,29 @@ export function buildPdfReportBytes(params: {
 
   pdf.rect(0, 0, PAGE_W, 88, { fill: PALETTE.brandBlue });
   pdf.text(MARGIN_X, 32, titleText, {
-    size: 16,
+    size: 15,
     bold: true,
     color: PALETTE.white,
+    maxWidth: 340,
   });
   pdf.text(MARGIN_X, 51, user.businessName, {
     size: 12,
     bold: true,
     color: [0.85, 0.92, 1],
   });
-  pdf.text(MARGIN_X, 69, `Period: ${periodLabel}`, {
-    size: 9.5,
-    bold: true,
-    color: PALETTE.white,
-  });
+  pdf.text(
+    MARGIN_X,
+    69,
+    scopeLabel
+      ? `Period: ${periodLabel}  |  Filter: ${scopeLabel}`
+      : `Period: ${periodLabel}`,
+    {
+      size: 9,
+      bold: true,
+      color: PALETTE.white,
+      maxWidth: 360,
+    }
+  );
   pdf.text(PAGE_W - MARGIN_X, 34, `Owner: ${user.name}`, {
     size: 9.5,
     color: PALETTE.white,
@@ -525,30 +555,63 @@ export function buildPdfReportBytes(params: {
 
   pdf.top = 104;
 
+  const showSitesKpi =
+    Boolean(reportFilter) &&
+    (reportFilter?.scope === 'all' ||
+      reportFilter?.scope === 'site' ||
+      reportFilter?.scope === 'all_customers' ||
+      reportFilter?.scope === 'customer' ||
+      reportFilter?.scope === 'all_suppliers' ||
+      reportFilter?.scope === 'supplier');
+
   const allKpis = [
     ...(includeParties
       ? [
-          {
-            label: 'CUSTOMER RECEIVABLE',
-            value: formatRs(summary.youWillGet),
-            fill: PALETTE.greenBg,
-            stroke: PALETTE.greenBorder,
-            color: PALETTE.green,
-          },
-          {
-            label: 'TOTAL PAYABLE',
-            value: formatRs(summary.youWillGive),
-            fill: PALETTE.redBg,
-            stroke: PALETTE.redBorder,
-            color: PALETTE.red,
-          },
-          {
-            label: 'PAID TO SUPPLIERS',
-            value: formatRs(summary.totalPaidToSuppliers),
-            fill: PALETTE.blueBg,
-            stroke: PALETTE.blueBorder,
-            color: PALETTE.brandBlue,
-          },
+          ...(reportFilter?.scope !== 'all_suppliers' &&
+          reportFilter?.scope !== 'supplier'
+            ? [
+                {
+                  label: 'CUSTOMER RECEIVABLE',
+                  value: formatRs(summary.youWillGet),
+                  fill: PALETTE.greenBg,
+                  stroke: PALETTE.greenBorder,
+                  color: PALETTE.green,
+                },
+                {
+                  label: 'TOTAL PAYABLE',
+                  value: formatRs(summary.youWillGive),
+                  fill: PALETTE.redBg,
+                  stroke: PALETTE.redBorder,
+                  color: PALETTE.red,
+                },
+              ]
+            : [
+                {
+                  label: 'ADVANCE PAID',
+                  value: formatRs(summary.totalPaidToSuppliers),
+                  fill: PALETTE.greenBg,
+                  stroke: PALETTE.greenBorder,
+                  color: PALETTE.green,
+                },
+                {
+                  label: 'TOTAL PAYABLE',
+                  value: formatRs(summary.youWillGive),
+                  fill: PALETTE.redBg,
+                  stroke: PALETTE.redBorder,
+                  color: PALETTE.red,
+                },
+              ]),
+          ...(showSitesKpi
+            ? [
+                {
+                  label: 'SITES TOTAL',
+                  value: formatRs(sitesTotalAmount),
+                  fill: PALETTE.blueBg,
+                  stroke: PALETTE.blueBorder,
+                  color: PALETTE.brandBlue,
+                },
+              ]
+            : []),
         ]
       : []),
     ...(includeCashbook
@@ -615,6 +678,66 @@ export function buildPdfReportBytes(params: {
 
   pdf.top += cardH + 20;
 
+  const txIdSet = new Set(transactions.map((t) => t.id));
+  const linkedSiteEntryByTxId: Record<string, SiteEntry> = {};
+  for (const entry of siteEntries) {
+    if (entry.transactionId) {
+      linkedSiteEntryByTxId[entry.transactionId] = entry;
+    }
+  }
+  const unlinkedSiteEntries = siteEntries.filter(
+    (entry) => !entry.transactionId || !txIdSet.has(entry.transactionId)
+  );
+
+  interface UnifiedLedgerRow {
+    id: string;
+    date: string;
+    partyId: string;
+    siteId?: string;
+    type: 'got' | 'gave';
+    methodLabel: string;
+    amount: number;
+    noteText: string;
+    billName: string;
+  }
+
+  const buildDeduplicatedRows = (
+    txList: Transaction[],
+    extraUnlinked: SiteEntry[]
+  ): UnifiedLedgerRow[] => {
+    const merged: UnifiedLedgerRow[] = [
+      ...txList.map((tx) => {
+        const linked = linkedSiteEntryByTxId[tx.id];
+        return {
+          id: tx.id,
+          date: tx.date,
+          partyId: tx.partyId,
+          siteId: tx.siteId ?? linked?.siteId,
+          type: tx.type,
+          methodLabel: formatPaymentMethod(tx.paymentMethod),
+          amount: tx.amount,
+          noteText: tx.note || linked?.note || linked?.billName || '-',
+          billName: linked?.billName || '',
+        };
+      }),
+      ...extraUnlinked.map((entry) => ({
+        id: entry.id,
+        date: entry.date,
+        partyId: entry.customerId,
+        siteId: entry.siteId,
+        type: (entry.type === 'got' ? 'got' : 'gave') as 'got' | 'gave',
+        methodLabel: 'Site Bill',
+        amount: entry.amount,
+        noteText: entry.note || entry.billName || '-',
+        billName: entry.billName || '',
+      })),
+    ];
+    merged.sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+    return merged;
+  };
+
   if (includeParties) {
     pdf.sectionHeading('PARTIES — MONTH-WISE BREAKDOWN');
     pdf.drawTable(
@@ -642,79 +765,279 @@ export function buildPdfReportBytes(params: {
       'No party monthly entries recorded yet.'
     );
 
-    pdf.sectionHeading('PARTIES — PAYMENT METHOD BREAKDOWN');
-    const totalReceived = paymentMethodBreakdown.received.total || 0;
-    pdf.drawTable(
-      [
-        { label: 'METHOD', x: MARGIN_X, w: 120 },
-        { label: 'RECEIVED', x: MARGIN_X + 120, w: 110, align: 'right' },
-        { label: 'REC. SHARE', x: MARGIN_X + 230, w: 90, align: 'right' },
-        { label: 'PAID', x: MARGIN_X + 320, w: 110, align: 'right' },
-        { label: 'CREDIT GIVEN', x: MARGIN_X + 430, w: 110, align: 'right' },
-      ],
-      VALID_PAYMENT_METHODS.map((method) => {
-        const rec = paymentMethodBreakdown.received[method] ?? 0;
-        const pd = paymentMethodBreakdown.paid[method] ?? 0;
-        const cg = paymentMethodBreakdown.creditGiven?.[method] ?? 0;
-        const share =
-          totalReceived > 0 ? `${Math.round((rec / totalReceived) * 100)}%` : '0%';
-        return [
-          { text: formatPaymentMethod(method), bold: true },
-          {
-            text: formatRs(rec),
-            color: rec > 0 ? PALETTE.green : PALETTE.textMuted,
-            bold: rec > 0,
-          },
-          { text: share, color: PALETTE.textMuted },
-          {
-            text: formatRs(pd),
-            color: pd > 0 ? PALETTE.brandBlue : PALETTE.textMuted,
-            bold: pd > 0,
-          },
-          {
-            text: formatRs(cg),
-            color: cg > 0 ? PALETTE.red : PALETTE.textMuted,
-            bold: cg > 0,
-          },
-        ];
-      }),
-      'No party payment methods recorded.'
-    );
+    const isFocusedSingleScope =
+      reportFilter?.scope === 'customer' ||
+      reportFilter?.scope === 'supplier' ||
+      reportFilter?.scope === 'site';
 
-    pdf.sectionHeading('PARTY TRANSACTIONS');
-    pdf.drawTable(
-      [
-        { label: 'DATE', x: MARGIN_X, w: 72 },
-        { label: 'PARTY', x: MARGIN_X + 72, w: 138 },
-        { label: 'ENTRY', x: MARGIN_X + 210, w: 75 },
-        { label: 'METHOD', x: MARGIN_X + 285, w: 80 },
-        { label: 'AMOUNT', x: MARGIN_X + 365, w: 90, align: 'right' },
-        { label: 'NOTE', x: MARGIN_X + 455, w: 85 },
-      ],
-      transactions.slice(0, 60).map((tx) => {
-        const party = partyById[tx.partyId];
+    if (
+      isSinglePartyReport &&
+      reportFilter?.reportMode === 'site_wise' &&
+      sites.length > 0
+    ) {
+      const isSupplierParty = reportFilter.scope === 'supplier';
+      const dedupRows = buildDeduplicatedRows(transactions, unlinkedSiteEntries);
+      const siteSummaryMap: Record<
+        string,
+        { name: string; count: number; positive: number; negative: number }
+      > = {};
+      for (const s of sites) {
+        siteSummaryMap[s.id] = {
+          name: s.name,
+          count: 0,
+          positive: 0,
+          negative: 0,
+        };
+      }
+      for (const row of dedupRows) {
+        if (!row.siteId) continue;
+        const bucket = (siteSummaryMap[row.siteId] ??= {
+          name: siteById[row.siteId]?.name ?? 'Site',
+          count: 0,
+          positive: 0,
+          negative: 0,
+        });
+        const isGot = row.type === 'got';
+        const isPos = isSupplierParty ? !isGot : isGot;
+        bucket.count += 1;
+        if (isPos) bucket.positive += row.amount;
+        else bucket.negative += row.amount;
+      }
+      pdf.sectionHeading('SITE-WISE SUMMARY');
+      pdf.drawTable(
+        [
+          { label: 'SITE', x: MARGIN_X, w: 170 },
+          { label: 'ENTRIES', x: MARGIN_X + 170, w: 60, align: 'right' },
+          {
+            label: isSupplierParty ? 'PAYMENT' : 'YOU GOT',
+            x: MARGIN_X + 230,
+            w: 100,
+            align: 'right',
+          },
+          {
+            label: isSupplierParty ? 'PURCHASE' : 'YOU GAVE',
+            x: MARGIN_X + 330,
+            w: 100,
+            align: 'right',
+          },
+          { label: 'NET BALANCE', x: MARGIN_X + 430, w: 110, align: 'right' },
+        ],
+        Object.values(siteSummaryMap).map((row) => {
+          const net = row.positive - row.negative;
+          return [
+            { text: row.name, bold: true },
+            { text: String(row.count), color: PALETTE.textMuted },
+            { text: formatRs(row.positive), color: PALETTE.green, bold: true },
+            { text: formatRs(row.negative), color: PALETTE.red, bold: true },
+            {
+              text: `${net >= 0 ? '+' : '-'}${formatRs(Math.abs(net))}`,
+              color: net >= 0 ? PALETTE.green : PALETTE.red,
+              bold: true,
+            },
+          ];
+        }),
+        'No site-wise entries recorded yet.'
+      );
+    }
+
+    const formatUnifiedRows = (rows: UnifiedLedgerRow[], showSiteCol: boolean) =>
+      rows.slice(0, 60).map((row) => {
+        const party = row.partyId ? partyById[row.partyId] : undefined;
+        const siteObj = row.siteId ? siteById[row.siteId] : undefined;
         const isSupplier = party?.type === 'supplier';
         const action = isSupplier
-          ? 'You Paid'
-          : tx.type === 'gave'
+          ? row.type === 'got'
+            ? 'Purchase'
+            : 'Payment'
+          : row.type === 'gave'
             ? 'You Gave'
             : 'You Got';
         const color = isSupplier
-          ? PALETTE.brandBlue
-          : tx.type === 'gave'
+          ? row.type === 'got'
+            ? PALETTE.red
+            : PALETTE.green
+          : row.type === 'gave'
             ? PALETTE.red
             : PALETTE.green;
         return [
-          formatDateText(tx.date),
-          { text: party?.name ?? 'Party', bold: true },
+          formatDateText(row.date),
+          {
+            text: showSiteCol
+              ? siteObj?.name ?? '-'
+              : party?.name ?? 'Party',
+            bold: true,
+          },
           { text: action, color, bold: true },
-          formatPaymentMethod(tx.paymentMethod),
-          { text: formatRs(tx.amount), color, bold: true },
-          { text: tx.note || '-', color: PALETTE.textMuted },
+          row.methodLabel,
+          { text: formatRs(row.amount), color, bold: true },
+          { text: row.noteText, color: PALETTE.textMuted },
         ];
-      }),
-      'No party transactions recorded yet.'
-    );
+      });
+
+    if (isFocusedSingleScope) {
+      const unifiedAll = buildDeduplicatedRows(transactions, unlinkedSiteEntries);
+      const isSiteAllSections =
+        reportFilter?.scope === 'site' &&
+        (!reportFilter.siteSubFilter || reportFilter.siteSubFilter === 'all');
+
+      if (isSiteAllSections) {
+        const custRows = unifiedAll.filter(
+          (r) => !r.partyId || partyById[r.partyId]?.type !== 'supplier'
+        );
+        const suppRows = unifiedAll.filter(
+          (r) => r.partyId && partyById[r.partyId]?.type === 'supplier'
+        );
+        const sitePartyCols: TableColumn[] = [
+          { label: 'DATE', x: MARGIN_X, w: 72 },
+          { label: 'PARTY', x: MARGIN_X + 72, w: 138 },
+          { label: 'ENTRY', x: MARGIN_X + 210, w: 75 },
+          { label: 'METHOD', x: MARGIN_X + 285, w: 80 },
+          { label: 'AMOUNT', x: MARGIN_X + 365, w: 90, align: 'right' },
+          { label: 'NOTE / BILL', x: MARGIN_X + 455, w: 85 },
+        ];
+
+        pdf.sectionHeading('SECTION 1: CUSTOMER TRANSACTIONS');
+        pdf.drawTable(
+          sitePartyCols,
+          formatUnifiedRows(custRows, false),
+          'No customer transactions recorded for this site.'
+        );
+
+        pdf.sectionHeading('SECTION 2: SUPPLIER TRANSACTIONS');
+        pdf.drawTable(
+          sitePartyCols,
+          formatUnifiedRows(suppRows, false),
+          'No supplier transactions recorded for this site.'
+        );
+      } else if (reportFilter?.scope === 'site') {
+        const isSubSupplier = reportFilter.siteSubFilter === 'supplier';
+        pdf.sectionHeading(
+          isSubSupplier
+            ? 'SUPPLIER SITE TRANSACTIONS'
+            : 'CUSTOMER SITE TRANSACTIONS'
+        );
+        pdf.drawTable(
+          [
+            { label: 'DATE', x: MARGIN_X, w: 72 },
+            { label: 'PARTY', x: MARGIN_X + 72, w: 138 },
+            { label: 'ENTRY', x: MARGIN_X + 210, w: 75 },
+            { label: 'METHOD', x: MARGIN_X + 285, w: 80 },
+            { label: 'AMOUNT', x: MARGIN_X + 365, w: 90, align: 'right' },
+            { label: 'NOTE / BILL', x: MARGIN_X + 455, w: 85 },
+          ],
+          formatUnifiedRows(unifiedAll, false),
+          'No transactions recorded for this filter.'
+        );
+      } else {
+        pdf.sectionHeading(
+          reportFilter?.reportMode === 'site_wise'
+            ? 'SITE-WISE TRANSACTIONS'
+            : 'PARTY TRANSACTIONS'
+        );
+        pdf.drawTable(
+          [
+            { label: 'DATE', x: MARGIN_X, w: 72 },
+            { label: 'SITE', x: MARGIN_X + 72, w: 138 },
+            { label: 'ENTRY', x: MARGIN_X + 210, w: 75 },
+            { label: 'METHOD', x: MARGIN_X + 285, w: 80 },
+            { label: 'AMOUNT', x: MARGIN_X + 365, w: 90, align: 'right' },
+            { label: 'NOTE / BILL', x: MARGIN_X + 455, w: 85 },
+          ],
+          formatUnifiedRows(unifiedAll, true),
+          'No transactions recorded yet.'
+        );
+      }
+    } else {
+      pdf.sectionHeading('PARTY TRANSACTIONS');
+      pdf.drawTable(
+        [
+          { label: 'DATE', x: MARGIN_X, w: 72 },
+          { label: 'PARTY', x: MARGIN_X + 72, w: 138 },
+          { label: 'ENTRY', x: MARGIN_X + 210, w: 75 },
+          { label: 'METHOD', x: MARGIN_X + 285, w: 80 },
+          { label: 'AMOUNT', x: MARGIN_X + 365, w: 90, align: 'right' },
+          { label: 'NOTE', x: MARGIN_X + 455, w: 85 },
+        ],
+        transactions.slice(0, 60).map((tx) => {
+          const party = partyById[tx.partyId];
+          const isSupplier = party?.type === 'supplier';
+          const action = isSupplier
+            ? tx.type === 'got'
+              ? 'Purchase'
+              : 'Payment'
+            : tx.type === 'gave'
+              ? 'You Gave'
+              : 'You Got';
+          const color = isSupplier
+            ? tx.type === 'got'
+              ? PALETTE.red
+              : PALETTE.green
+            : tx.type === 'gave'
+              ? PALETTE.red
+              : PALETTE.green;
+          return [
+            formatDateText(tx.date),
+            { text: party?.name ?? 'Party', bold: true },
+            { text: action, color, bold: true },
+            formatPaymentMethod(tx.paymentMethod),
+            { text: formatRs(tx.amount), color, bold: true },
+            { text: tx.note || '-', color: PALETTE.textMuted },
+          ];
+        }),
+        'No party transactions recorded yet.'
+      );
+
+      if (siteEntries.length > 0 || showSitesKpi) {
+        pdf.sectionHeading('SITE TRANSACTIONS & BILLS');
+        pdf.drawTable(
+          [
+            { label: 'DATE', x: MARGIN_X, w: 72 },
+            { label: 'SITE', x: MARGIN_X + 72, w: 120 },
+            { label: 'PARTY', x: MARGIN_X + 192, w: 118 },
+            { label: 'TYPE', x: MARGIN_X + 310, w: 65 },
+            { label: 'AMOUNT', x: MARGIN_X + 375, w: 80, align: 'right' },
+            { label: 'NOTE / BILL', x: MARGIN_X + 455, w: 85 },
+          ],
+          siteEntries.slice(0, 60).map((entry) => {
+            const s = siteById[entry.siteId];
+            const linkedParty = entry.customerId ? partyById[entry.customerId] : undefined;
+            const isGot = entry.type === 'got';
+            const isSupplierParty = linkedParty?.type === 'supplier';
+            const typeLabel = isSupplierParty
+              ? isGot
+                ? 'Purchase'
+                : 'Payment'
+              : isGot
+                ? 'You Got'
+                : 'You Gave';
+            const typeColor = isSupplierParty
+              ? isGot
+                ? PALETTE.red
+                : PALETTE.green
+              : isGot
+                ? PALETTE.green
+                : PALETTE.red;
+            return [
+              formatDateText(entry.date),
+              { text: s?.name ?? 'Site', bold: true },
+              linkedParty?.name ?? '-',
+              {
+                text: typeLabel,
+                color: typeColor,
+                bold: true,
+              },
+              {
+                text: formatRs(entry.amount),
+                color: typeColor,
+                bold: true,
+              },
+              { text: entry.note || entry.billName || '-', color: PALETTE.textMuted },
+            ];
+          }),
+          'No site transactions recorded.'
+        );
+      }
+    }
   }
 
   if (includeCashbook) {
@@ -740,38 +1063,6 @@ export function buildPdfReportBytes(params: {
         ];
       }),
       'No cashbook monthly entries recorded yet.'
-    );
-
-    pdf.sectionHeading('CASHBOOK — PAYMENT METHOD BREAKDOWN');
-    const totalCbIn = cbMethodBreakdown.received.total || 0;
-    pdf.drawTable(
-      [
-        { label: 'METHOD', x: MARGIN_X, w: 160 },
-        { label: 'CASH IN', x: MARGIN_X + 160, w: 140, align: 'right' },
-        { label: 'IN SHARE', x: MARGIN_X + 300, w: 100, align: 'right' },
-        { label: 'CASH OUT', x: MARGIN_X + 400, w: 140, align: 'right' },
-      ],
-      VALID_PAYMENT_METHODS.map((method) => {
-        const rec = cbMethodBreakdown.received[method] ?? 0;
-        const pd = cbMethodBreakdown.paid[method] ?? 0;
-        const share =
-          totalCbIn > 0 ? `${Math.round((rec / totalCbIn) * 100)}%` : '0%';
-        return [
-          { text: formatPaymentMethod(method), bold: true },
-          {
-            text: formatRs(rec),
-            color: rec > 0 ? PALETTE.green : PALETTE.textMuted,
-            bold: rec > 0,
-          },
-          { text: share, color: PALETTE.textMuted },
-          {
-            text: formatRs(pd),
-            color: pd > 0 ? PALETTE.red : PALETTE.textMuted,
-            bold: pd > 0,
-          },
-        ];
-      }),
-      'No cashbook payment methods recorded.'
     );
 
     pdf.sectionHeading('CASHBOOK ENTRIES');

@@ -6,6 +6,8 @@ import {
   PartyType,
   PaymentMethod,
   Product,
+  Site,
+  SiteEntry,
   Transaction,
   TransactionType,
   UserProfile,
@@ -41,6 +43,10 @@ interface TransactionRow {
   payment_method: string;
   note: string;
   date: string;
+  site_id?: string;
+  bill_uri?: string;
+  bill_name?: string;
+  bill_mime?: string;
 }
 
 interface PaymentRow {
@@ -63,6 +69,31 @@ interface ProductRow {
   unit: string;
   created_at: string;
   updated_at: string;
+}
+
+interface SiteRow {
+  id: string;
+  user_id: string;
+  customer_id: string;
+  name: string;
+  location: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SiteEntryRow {
+  id: string;
+  user_id: string;
+  site_id: string;
+  customer_id: string;
+  type?: TransactionType;
+  transaction_id?: string;
+  amount: number;
+  note: string;
+  bill_uri: string;
+  bill_name: string;
+  bill_mime: string;
+  date: string;
 }
 
 function mapUser(row: UserRow): UserProfile {
@@ -96,6 +127,10 @@ function mapTransaction(row: TransactionRow): Transaction {
     paymentMethod: normalizePaymentMethod(row.payment_method),
     note: row.note ?? '',
     date: row.date,
+    siteId: row.site_id ?? '',
+    billUri: row.bill_uri ?? '',
+    billName: row.bill_name ?? '',
+    billMime: row.bill_mime ?? '',
   };
 }
 
@@ -316,14 +351,14 @@ export const partiesRepo = {
 
       if (!Number.isNaN(openingAmount) && openingAmount > 0) {
         const txType: TransactionType =
-          partyType === 'supplier'
-            ? 'gave'
-            : input.openingType === 'got'
-              ? 'got'
-              : 'gave';
+          input.openingType === 'got' ? 'got' : 'gave';
         const method = normalizePaymentMethod(input.paymentMethod);
         const note =
-          partyType === 'supplier' ? 'Opening payment' : 'Opening balance';
+          partyType === 'supplier'
+            ? txType === 'got'
+              ? 'Opening purchase'
+              : 'Opening payment'
+            : 'Opening balance';
         const txDate = input.openingDate || now;
         const txId = generateId();
 
@@ -349,9 +384,60 @@ export const partiesRepo = {
     return { party, openingTransaction };
   },
 
+  async update(
+    userId: string,
+    partyId: string,
+    updates: { name?: string; phone?: string; type?: PartyType }
+  ): Promise<Party> {
+    const db = await getDatabase();
+    const existing = await db.getFirstAsync<PartyRow>(
+      'SELECT * FROM parties WHERE id = ? AND user_id = ?',
+      [partyId, userId]
+    );
+    if (!existing) {
+      throw new Error('Party not found.');
+    }
+
+    const nextName =
+      typeof updates.name === 'string' && updates.name.trim()
+        ? updates.name.trim()
+        : existing.name;
+    const cleanedPhone =
+      typeof updates.phone === 'string'
+        ? updates.phone.replace(/\D/g, '')
+        : existing.phone;
+    const nextPhone = cleanedPhone.length >= 10 ? cleanedPhone : existing.phone;
+    const nextType: PartyType =
+      updates.type === 'supplier' || updates.type === 'customer'
+        ? updates.type
+        : existing.type;
+    const now = new Date().toISOString();
+
+    await db.runAsync(
+      `UPDATE parties
+       SET name = ?, phone = ?, type = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+      [nextName, nextPhone, nextType, now, partyId, userId]
+    );
+
+    return {
+      id: existing.id,
+      userId,
+      name: nextName,
+      phone: nextPhone,
+      type: nextType,
+      createdAt: existing.created_at,
+      updatedAt: now,
+    };
+  },
+
   async remove(userId: string, partyId: string): Promise<void> {
     const db = await getDatabase();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        'DELETE FROM site_entries WHERE customer_id = ? AND user_id = ?',
+        [partyId, userId]
+      );
       await db.runAsync(
         'DELETE FROM transactions WHERE party_id = ? AND user_id = ?',
         [partyId, userId]
@@ -388,6 +474,10 @@ export const transactionsRepo = {
       paymentMethod?: PaymentMethod;
       note?: string;
       date?: string;
+      siteId?: string;
+      billUri?: string;
+      billName?: string;
+      billMime?: string;
     }
   ): Promise<Transaction> {
     const db = await getDatabase();
@@ -395,8 +485,16 @@ export const transactionsRepo = {
     if (!party) {
       throw new Error('Party not found.');
     }
-    if (party.type === 'supplier' && input.type !== 'gave') {
-      throw new Error("Suppliers only support 'You Paid' entries.");
+
+    const cleanSiteId = (input.siteId ?? '').trim();
+    if (cleanSiteId) {
+      const site = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM sites WHERE id = ? AND user_id = ?',
+        [cleanSiteId, userId]
+      );
+      if (!site) {
+        throw new Error('Selected site not found.');
+      }
     }
 
     const now = new Date().toISOString();
@@ -404,17 +502,63 @@ export const transactionsRepo = {
     const id = generateId();
     const method = normalizePaymentMethod(input.paymentMethod);
     const note = (input.note ?? '').trim();
+    const billUri = input.billUri ?? '';
+    const billName = input.billName ?? '';
+    const billMime = input.billMime ?? '';
 
     await db.withTransactionAsync(async () => {
       await db.runAsync(
-        `INSERT INTO transactions (id, user_id, party_id, type, amount, payment_method, note, date, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, userId, party.id, input.type, input.amount, method, note, txDate, now, now]
+        `INSERT INTO transactions (id, user_id, party_id, type, amount, payment_method, note, date, site_id, bill_uri, bill_name, bill_mime, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          userId,
+          party.id,
+          input.type,
+          input.amount,
+          method,
+          note,
+          txDate,
+          cleanSiteId,
+          billUri,
+          billName,
+          billMime,
+          now,
+          now,
+        ]
       );
       await db.runAsync(
         'UPDATE parties SET updated_at = ? WHERE id = ? AND user_id = ?',
         [now, party.id, userId]
       );
+
+      if (cleanSiteId) {
+        const siteEntryId = generateId();
+        await db.runAsync(
+          `INSERT INTO site_entries (id, user_id, site_id, customer_id, type, transaction_id, amount, note, bill_uri, bill_name, bill_mime, date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            siteEntryId,
+            userId,
+            cleanSiteId,
+            party.id,
+            input.type,
+            id,
+            input.amount,
+            note,
+            billUri,
+            billName,
+            billMime,
+            txDate,
+            now,
+            now,
+          ]
+        );
+        await db.runAsync(
+          'UPDATE sites SET updated_at = ? WHERE id = ? AND user_id = ?',
+          [now, cleanSiteId, userId]
+        );
+      }
     });
 
     return {
@@ -426,6 +570,10 @@ export const transactionsRepo = {
       paymentMethod: method,
       note,
       date: txDate,
+      siteId: cleanSiteId,
+      billUri,
+      billName,
+      billMime,
     };
   },
 
@@ -438,6 +586,10 @@ export const transactionsRepo = {
       paymentMethod?: PaymentMethod;
       note?: string;
       date?: string;
+      siteId?: string;
+      billUri?: string;
+      billName?: string;
+      billMime?: string;
     }
   ): Promise<Transaction> {
     const db = await getDatabase();
@@ -449,11 +601,7 @@ export const transactionsRepo = {
       throw new Error('Transaction not found.');
     }
 
-    const party = await partiesRepo.findById(userId, existing.party_id);
     const nextType = updates.type ?? existing.type;
-    if (party?.type === 'supplier' && nextType !== 'gave') {
-      throw new Error("Suppliers only support 'You Paid' entries.");
-    }
 
     const nextAmount = updates.amount ?? existing.amount;
     const nextMethod =
@@ -463,14 +611,95 @@ export const transactionsRepo = {
     const nextNote =
       typeof updates.note === 'string' ? updates.note.trim() : existing.note;
     const nextDate = updates.date ?? existing.date;
+    const nextSiteId = updates.siteId ?? existing.site_id ?? '';
+    const nextBillUri = updates.billUri ?? existing.bill_uri ?? '';
+    const nextBillName = updates.billName ?? existing.bill_name ?? '';
+    const nextBillMime = updates.billMime ?? existing.bill_mime ?? '';
     const now = new Date().toISOString();
 
-    await db.runAsync(
-      `UPDATE transactions
-       SET type = ?, amount = ?, payment_method = ?, note = ?, date = ?, updated_at = ?
-       WHERE id = ? AND user_id = ?`,
-      [nextType, nextAmount, nextMethod, nextNote, nextDate, now, txId, userId]
-    );
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `UPDATE transactions
+         SET type = ?, amount = ?, payment_method = ?, note = ?, date = ?, site_id = ?, bill_uri = ?, bill_name = ?, bill_mime = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+        [
+          nextType,
+          nextAmount,
+          nextMethod,
+          nextNote,
+          nextDate,
+          nextSiteId,
+          nextBillUri,
+          nextBillName,
+          nextBillMime,
+          now,
+          txId,
+          userId,
+        ]
+      );
+      await db.runAsync(
+        'UPDATE parties SET updated_at = ? WHERE id = ? AND user_id = ?',
+        [now, existing.party_id, userId]
+      );
+
+      const linkedEntry = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM site_entries WHERE transaction_id = ? AND user_id = ?',
+        [txId, userId]
+      );
+      if (linkedEntry) {
+        if (nextSiteId) {
+          await db.runAsync(
+            `UPDATE site_entries
+             SET site_id = ?, type = ?, amount = ?, note = ?, bill_uri = ?, bill_name = ?, bill_mime = ?, date = ?, updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+            [
+              nextSiteId,
+              nextType,
+              nextAmount,
+              nextNote,
+              nextBillUri,
+              nextBillName,
+              nextBillMime,
+              nextDate,
+              now,
+              linkedEntry.id,
+              userId,
+            ]
+          );
+          await db.runAsync(
+            'UPDATE sites SET updated_at = ? WHERE id = ? AND user_id = ?',
+            [now, nextSiteId, userId]
+          );
+        } else {
+          await db.runAsync(
+            'DELETE FROM site_entries WHERE id = ? AND user_id = ?',
+            [linkedEntry.id, userId]
+          );
+        }
+      } else if (nextSiteId) {
+        const entryId = generateId();
+        await db.runAsync(
+          `INSERT INTO site_entries (id, user_id, site_id, customer_id, type, transaction_id, amount, note, bill_uri, bill_name, bill_mime, date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            entryId,
+            userId,
+            nextSiteId,
+            existing.party_id,
+            nextType,
+            txId,
+            nextAmount,
+            nextNote,
+            nextBillUri,
+            nextBillName,
+            nextBillMime,
+            nextDate,
+            now,
+            now,
+          ]
+        );
+      }
+    });
 
     return {
       id: existing.id,
@@ -481,15 +710,25 @@ export const transactionsRepo = {
       paymentMethod: nextMethod,
       note: nextNote,
       date: nextDate,
+      siteId: nextSiteId,
+      billUri: nextBillUri,
+      billName: nextBillName,
+      billMime: nextBillMime,
     };
   },
 
   async remove(userId: string, txId: string): Promise<void> {
     const db = await getDatabase();
-    await db.runAsync('DELETE FROM transactions WHERE id = ? AND user_id = ?', [
-      txId,
-      userId,
-    ]);
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        'DELETE FROM site_entries WHERE transaction_id = ? AND user_id = ?',
+        [txId, userId]
+      );
+      await db.runAsync('DELETE FROM transactions WHERE id = ? AND user_id = ?', [
+        txId,
+        userId,
+      ]);
+    });
   },
 };
 
@@ -713,5 +952,442 @@ export const productsRepo = {
       productId,
       userId,
     ]);
+  },
+};
+
+function mapSite(row: SiteRow): Site {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    customerId: row.customer_id,
+    name: row.name,
+    location: row.location ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSiteEntry(row: SiteEntryRow): SiteEntry {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    siteId: row.site_id,
+    customerId: row.customer_id ?? '',
+    type: row.type === 'got' ? 'got' : 'gave',
+    transactionId: row.transaction_id ?? '',
+    amount: Number(row.amount),
+    note: row.note ?? '',
+    billUri: row.bill_uri ?? '',
+    billName: row.bill_name ?? '',
+    billMime: row.bill_mime ?? '',
+    date: row.date,
+  };
+}
+
+export const sitesRepo = {
+  async listSitesByUser(userId: string): Promise<Site[]> {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<SiteRow>(
+      'SELECT * FROM sites WHERE user_id = ? ORDER BY updated_at DESC',
+      [userId]
+    );
+    return rows.map(mapSite);
+  },
+
+  async listEntriesByUser(userId: string, siteId?: string): Promise<SiteEntry[]> {
+    const db = await getDatabase();
+    const rows = siteId
+      ? await db.getAllAsync<SiteEntryRow>(
+          'SELECT * FROM site_entries WHERE user_id = ? AND site_id = ? ORDER BY date DESC, created_at DESC',
+          [userId, siteId]
+        )
+      : await db.getAllAsync<SiteEntryRow>(
+          'SELECT * FROM site_entries WHERE user_id = ? ORDER BY date DESC, created_at DESC',
+          [userId]
+        );
+    return rows.map(mapSiteEntry);
+  },
+
+  async createSite(
+    userId: string,
+    input: {
+      name: string;
+      customerId?: string;
+      location?: string;
+      initialAmount?: number;
+      note?: string;
+      billUri?: string;
+      billName?: string;
+      billMime?: string;
+      date?: string;
+    }
+  ): Promise<{ site: Site; initialEntry: SiteEntry | null }> {
+    const db = await getDatabase();
+    let cleanCustomerId = (input.customerId ?? '').trim();
+    if (cleanCustomerId) {
+      const customer = await partiesRepo.findById(userId, cleanCustomerId);
+      if (!customer) {
+        throw new Error('Selected customer not found.');
+      }
+      cleanCustomerId = customer.id;
+    }
+
+    const now = new Date().toISOString();
+    const siteId = generateId();
+    const site: Site = {
+      id: siteId,
+      userId,
+      customerId: cleanCustomerId,
+      name: input.name.trim(),
+      location: (input.location ?? '').trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let initialEntry: SiteEntry | null = null;
+    const amount = Number(input.initialAmount ?? 0);
+    const hasBill = Boolean(input.billUri);
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `INSERT INTO sites (id, user_id, customer_id, name, location, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [site.id, userId, site.customerId, site.name, site.location, now, now]
+      );
+
+      if ((!Number.isNaN(amount) && amount > 0) || hasBill) {
+        const entryId = generateId();
+        const entryDate = input.date || now;
+        const cleanAmount = !Number.isNaN(amount) && amount > 0 ? amount : 0;
+        const note = (input.note ?? '').trim();
+        const billUri = input.billUri ?? '';
+        const billName = input.billName ?? '';
+        const billMime = input.billMime ?? '';
+
+        await db.runAsync(
+          `INSERT INTO site_entries (id, user_id, site_id, customer_id, amount, note, bill_uri, bill_name, bill_mime, date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            entryId,
+            userId,
+            site.id,
+            cleanCustomerId,
+            cleanAmount,
+            note,
+            billUri,
+            billName,
+            billMime,
+            entryDate,
+            now,
+            now,
+          ]
+        );
+
+        initialEntry = {
+          id: entryId,
+          userId,
+          siteId: site.id,
+          customerId: cleanCustomerId,
+          amount: cleanAmount,
+          note,
+          billUri,
+          billName,
+          billMime,
+          date: entryDate,
+        };
+      }
+    });
+
+    return { site, initialEntry };
+  },
+
+  async updateSite(
+    userId: string,
+    siteId: string,
+    updates: { name?: string; customerId?: string; location?: string }
+  ): Promise<Site> {
+    const db = await getDatabase();
+    const existing = await db.getFirstAsync<SiteRow>(
+      'SELECT * FROM sites WHERE id = ? AND user_id = ?',
+      [siteId, userId]
+    );
+    if (!existing) {
+      throw new Error('Site not found.');
+    }
+
+    const nextName =
+      typeof updates.name === 'string' && updates.name.trim()
+        ? updates.name.trim()
+        : existing.name;
+    const nextCustomerId = updates.customerId ?? existing.customer_id;
+    const nextLocation =
+      typeof updates.location === 'string'
+        ? updates.location.trim()
+        : existing.location;
+    const now = new Date().toISOString();
+
+    await db.runAsync(
+      `UPDATE sites
+       SET name = ?, customer_id = ?, location = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`,
+      [nextName, nextCustomerId, nextLocation, now, siteId, userId]
+    );
+
+    return {
+      id: existing.id,
+      userId,
+      customerId: nextCustomerId,
+      name: nextName,
+      location: nextLocation,
+      createdAt: existing.created_at,
+      updatedAt: now,
+    };
+  },
+
+  async removeSite(userId: string, siteId: string): Promise<void> {
+    const db = await getDatabase();
+    await db.withTransactionAsync(async () => {
+      const linkedRows = await db.getAllAsync<{ transaction_id: string }>(
+        "SELECT transaction_id FROM site_entries WHERE site_id = ? AND user_id = ? AND transaction_id != ''",
+        [siteId, userId]
+      );
+      for (const row of linkedRows) {
+        await db.runAsync(
+          'DELETE FROM transactions WHERE id = ? AND user_id = ?',
+          [row.transaction_id, userId]
+        );
+      }
+      await db.runAsync(
+        'DELETE FROM site_entries WHERE site_id = ? AND user_id = ?',
+        [siteId, userId]
+      );
+      await db.runAsync('DELETE FROM sites WHERE id = ? AND user_id = ?', [
+        siteId,
+        userId,
+      ]);
+    });
+  },
+
+  async addEntry(
+    userId: string,
+    input: {
+      siteId: string;
+      customerId?: string;
+      type?: TransactionType;
+      amount: number;
+      paymentMethod?: PaymentMethod;
+      note?: string;
+      billUri?: string;
+      billName?: string;
+      billMime?: string;
+      date?: string;
+    }
+  ): Promise<SiteEntry> {
+    const db = await getDatabase();
+    const now = new Date().toISOString();
+    const entryDate = input.date || now;
+    const id = generateId();
+    const customerId = (input.customerId ?? '').trim();
+    const entryType: TransactionType = input.type === 'got' ? 'got' : 'gave';
+    const note = (input.note ?? '').trim();
+    const billUri = input.billUri ?? '';
+    const billName = input.billName ?? '';
+    const billMime = input.billMime ?? '';
+    const method = normalizePaymentMethod(input.paymentMethod);
+    let txId = '';
+
+    await db.withTransactionAsync(async () => {
+      if (customerId) {
+        txId = generateId();
+        await db.runAsync(
+          `INSERT INTO transactions (id, user_id, party_id, type, amount, payment_method, note, date, site_id, bill_uri, bill_name, bill_mime, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            txId,
+            userId,
+            customerId,
+            entryType,
+            input.amount,
+            method,
+            note,
+            entryDate,
+            input.siteId,
+            billUri,
+            billName,
+            billMime,
+            now,
+            now,
+          ]
+        );
+        await db.runAsync(
+          'UPDATE parties SET updated_at = ? WHERE id = ? AND user_id = ?',
+          [now, customerId, userId]
+        );
+      }
+
+      await db.runAsync(
+        `INSERT INTO site_entries (id, user_id, site_id, customer_id, type, transaction_id, amount, note, bill_uri, bill_name, bill_mime, date, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          userId,
+          input.siteId,
+          customerId,
+          entryType,
+          txId,
+          input.amount,
+          note,
+          billUri,
+          billName,
+          billMime,
+          entryDate,
+          now,
+          now,
+        ]
+      );
+      await db.runAsync(
+        'UPDATE sites SET updated_at = ? WHERE id = ? AND user_id = ?',
+        [now, input.siteId, userId]
+      );
+    });
+
+    return {
+      id,
+      userId,
+      siteId: input.siteId,
+      customerId,
+      type: entryType,
+      transactionId: txId,
+      amount: input.amount,
+      note,
+      billUri,
+      billName,
+      billMime,
+      date: entryDate,
+    };
+  },
+
+  async updateEntry(
+    userId: string,
+    entryId: string,
+    updates: {
+      customerId?: string;
+      type?: TransactionType;
+      amount?: number;
+      note?: string;
+      billUri?: string;
+      billName?: string;
+      billMime?: string;
+      date?: string;
+    }
+  ): Promise<SiteEntry> {
+    const db = await getDatabase();
+    const existing = await db.getFirstAsync<SiteEntryRow>(
+      'SELECT * FROM site_entries WHERE id = ? AND user_id = ?',
+      [entryId, userId]
+    );
+    if (!existing) {
+      throw new Error('Site entry not found.');
+    }
+
+    const nextCustomerId = updates.customerId ?? existing.customer_id ?? '';
+    const nextType: TransactionType =
+      updates.type ?? (existing.type === 'got' ? 'got' : 'gave');
+    const nextAmount = updates.amount ?? existing.amount;
+    const nextNote =
+      typeof updates.note === 'string' ? updates.note.trim() : existing.note;
+    const nextBillUri = updates.billUri ?? existing.bill_uri;
+    const nextBillName = updates.billName ?? existing.bill_name;
+    const nextBillMime = updates.billMime ?? existing.bill_mime;
+    const nextDate = updates.date ?? existing.date;
+    const txId = existing.transaction_id ?? '';
+    const now = new Date().toISOString();
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `UPDATE site_entries
+         SET customer_id = ?, type = ?, amount = ?, note = ?, bill_uri = ?, bill_name = ?, bill_mime = ?, date = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+        [
+          nextCustomerId,
+          nextType,
+          nextAmount,
+          nextNote,
+          nextBillUri,
+          nextBillName,
+          nextBillMime,
+          nextDate,
+          now,
+          entryId,
+          userId,
+        ]
+      );
+      await db.runAsync(
+        'UPDATE sites SET updated_at = ? WHERE id = ? AND user_id = ?',
+        [now, existing.site_id, userId]
+      );
+
+      if (txId) {
+        await db.runAsync(
+          `UPDATE transactions
+           SET party_id = COALESCE(NULLIF(?, ''), party_id), type = ?, amount = ?, note = ?, date = ?, bill_uri = ?, bill_name = ?, bill_mime = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+          [
+            nextCustomerId,
+            nextType,
+            nextAmount,
+            nextNote,
+            nextDate,
+            nextBillUri,
+            nextBillName,
+            nextBillMime,
+            now,
+            txId,
+            userId,
+          ]
+        );
+        if (nextCustomerId) {
+          await db.runAsync(
+            'UPDATE parties SET updated_at = ? WHERE id = ? AND user_id = ?',
+            [now, nextCustomerId, userId]
+          );
+        }
+      }
+    });
+
+    return {
+      id: existing.id,
+      userId,
+      siteId: existing.site_id,
+      customerId: nextCustomerId,
+      type: nextType,
+      transactionId: txId,
+      amount: nextAmount,
+      note: nextNote,
+      billUri: nextBillUri,
+      billName: nextBillName,
+      billMime: nextBillMime,
+      date: nextDate,
+    };
+  },
+
+  async removeEntry(userId: string, entryId: string): Promise<void> {
+    const db = await getDatabase();
+    const existing = await db.getFirstAsync<SiteEntryRow>(
+      'SELECT * FROM site_entries WHERE id = ? AND user_id = ?',
+      [entryId, userId]
+    );
+    await db.withTransactionAsync(async () => {
+      if (existing?.transaction_id) {
+        await db.runAsync(
+          'DELETE FROM transactions WHERE id = ? AND user_id = ?',
+          [existing.transaction_id, userId]
+        );
+      }
+      await db.runAsync(
+        'DELETE FROM site_entries WHERE id = ? AND user_id = ?',
+        [entryId, userId]
+      );
+    });
   },
 };

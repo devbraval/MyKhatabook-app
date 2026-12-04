@@ -26,7 +26,14 @@ export type AppIconName =
   | 'chart'
   | 'rupee'
   | 'receipt'
-  | 'calendar';
+  | 'calendar'
+  | 'supplier'
+  | 'site'
+  | 'attach'
+  | 'chevronDown'
+  | 'close'
+  | 'language'
+  | 'moreVert';
 
 const ICON_MAP: Record<AppIconName, SymbolViewProps['name']> = {
   parties: { ios: 'person.2.fill', android: 'group', web: 'group' },
@@ -55,6 +62,13 @@ const ICON_MAP: Record<AppIconName, SymbolViewProps['name']> = {
   },
   receipt: { ios: 'doc.text.fill', android: 'receipt_long', web: 'receipt_long' },
   calendar: { ios: 'calendar', android: 'calendar_month', web: 'calendar_month' },
+  supplier: { ios: 'shippingbox.fill', android: 'local_shipping', web: 'local_shipping' },
+  site: { ios: 'building.2.fill', android: 'apartment', web: 'apartment' },
+  attach: { ios: 'paperclip', android: 'attach_file', web: 'attach_file' },
+  chevronDown: { ios: 'chevron.down', android: 'keyboard_arrow_down', web: 'keyboard_arrow_down' },
+  close: { ios: 'xmark', android: 'close', web: 'close' },
+  language: { ios: 'globe', android: 'translate', web: 'translate' },
+  moreVert: { ios: 'ellipsis', android: 'more_vert', web: 'more_vert' },
 };
 
 interface AppIconProps {

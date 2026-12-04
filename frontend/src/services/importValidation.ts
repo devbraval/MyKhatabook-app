@@ -6,6 +6,8 @@ import {
   PartyType,
   PaymentMethod,
   Product,
+  Site,
+  SiteEntry,
   Transaction,
   TransactionType,
 } from '@/types/khatabook';
@@ -17,6 +19,8 @@ export interface ExistingLedgerSnapshot {
   transactions: Transaction[];
   payments: CashbookEntry[];
   products: Product[];
+  sites?: Site[];
+  siteEntries?: SiteEntry[];
 }
 
 export interface ReservedIdSets {
@@ -24,6 +28,8 @@ export interface ReservedIdSets {
   transactions: Set<string>;
   payments: Set<string>;
   products: Set<string>;
+  sites?: Set<string>;
+  siteEntries?: Set<string>;
 }
 
 export interface ImportRowError {
@@ -49,6 +55,11 @@ export interface PreparedTransactionRow {
   paymentMethod: PaymentMethod;
   note: string;
   date: string;
+  siteId: string;
+  billUri: string;
+  billName: string;
+  billMime: string;
+  attachmentPath: string;
 }
 
 export interface PreparedPaymentRow {
@@ -71,6 +82,31 @@ export interface PreparedProductRow {
   updatedAt: string;
 }
 
+export interface PreparedSiteRow {
+  id: string;
+  customerId: string;
+  name: string;
+  location: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PreparedSiteEntryRow {
+  id: string;
+  siteId: string;
+  siteName: string;
+  customerId: string;
+  type: TransactionType;
+  transactionId: string;
+  amount: number;
+  note: string;
+  billUri: string;
+  billName: string;
+  billMime: string;
+  attachmentPath: string;
+  date: string;
+}
+
 export interface CsvImportPreview {
   entityType: CsvEntityType | 'complete';
   totalRows: number;
@@ -82,7 +118,11 @@ export interface CsvImportPreview {
   transactionsToInsert: PreparedTransactionRow[];
   paymentsToInsert: PreparedPaymentRow[];
   productsToInsert: PreparedProductRow[];
+  sitesToInsert: PreparedSiteRow[];
+  siteEntriesToInsert: PreparedSiteEntryRow[];
   partyIdRemap: Record<string, string>;
+  siteIdRemap: Record<string, string>;
+  transactionIdRemap: Record<string, string>;
   errors: ImportRowError[];
   sampleLabels: string[];
 }
@@ -120,6 +160,22 @@ function productNaturalKey(name: string, sku: string): string {
   return `${name.trim().toLowerCase()}|${sku.trim().toLowerCase()}`;
 }
 
+function siteNaturalKey(name: string, location: string): string {
+  return `${name.trim().toLowerCase()}|${location.trim().toLowerCase()}`;
+}
+
+function siteEntryNaturalKey(
+  siteId: string,
+  customerId: string,
+  type: string,
+  amount: number,
+  date: string,
+  note: string
+): string {
+  const day = date.slice(0, 10);
+  return `${siteId}|${customerId}|${type}|${amount}|${day}|${note.trim().toLowerCase()}`;
+}
+
 function parseIsoOrFallback(raw: string): string | null {
   if (!raw.trim()) return new Date().toISOString();
   const parsed = new Date(raw);
@@ -143,7 +199,11 @@ function makeErrorPreview(
     transactionsToInsert: [],
     paymentsToInsert: [],
     productsToInsert: [],
+    sitesToInsert: [],
+    siteEntriesToInsert: [],
     partyIdRemap: {},
+    siteIdRemap: {},
+    transactionIdRemap: {},
     errors: [{ rowNumber: 1, message }],
     sampleLabels: [],
   };
@@ -158,6 +218,9 @@ export function detectCsvEntityType(headers: string[]): CsvEntityType | null {
   ) {
     return 'transactions';
   }
+  if ((set.has('site_id') || set.has('site_name')) && set.has('amount')) {
+    return 'site_entries';
+  }
   if (
     set.has('payment_mode') ||
     (set.has('type') && set.has('amount') && !set.has('party_id'))
@@ -169,6 +232,13 @@ export function detectCsvEntityType(headers: string[]): CsvEntityType | null {
     (set.has('stock') || set.has('sku') || set.has('unit'))
   ) {
     return 'products';
+  }
+  if (
+    set.has('name') &&
+    !set.has('phone') &&
+    (set.has('location') || set.has('customer_id') || set.has('customer_name'))
+  ) {
+    return 'sites';
   }
   if (set.has('name') && set.has('phone')) {
     return 'customers';
@@ -218,6 +288,25 @@ function validateRequiredColumns(
     return null;
   }
 
+  if (entityType === 'sites') {
+    if (!set.has('name')) {
+      return 'Missing required column(s) for Sites CSV: name.';
+    }
+    return null;
+  }
+
+  if (entityType === 'site_entries') {
+    const missing: string[] = [];
+    if (!set.has('amount')) missing.push('amount');
+    if (!set.has('site_id') && !set.has('site_name')) {
+      missing.push('site_id or site_name');
+    }
+    if (missing.length > 0) {
+      return `Missing required column(s) for Site Bills CSV: ${missing.join(', ')}.`;
+    }
+    return null;
+  }
+
   const missing: string[] = [];
   if (!set.has('name')) missing.push('name');
   if (!set.has('price') && !set.has('stock')) missing.push('price or stock');
@@ -245,7 +334,9 @@ function allocateSafeId(
 
 const SECTION_MARKERS: Record<string, CsvEntityType> = {
   'CUSTOMERS & SUPPLIERS': 'customers',
+  'BUILDER SITES': 'sites',
   'PARTY TRANSACTIONS': 'transactions',
+  'SITE BILLS': 'site_entries',
   'PAYMENTS / CASHBOOK': 'payments',
   PRODUCTS: 'products',
 };
@@ -298,6 +389,8 @@ export function previewCsvImport(params: {
   idGenerator: () => string;
   reservedIds?: ReservedIdSets;
   partyIdRemap?: Record<string, string>;
+  siteIdRemap?: Record<string, string>;
+  transactionIdRemap?: Record<string, string>;
   allowEmptyRows?: boolean;
   parsedOverride?: ParsedCsvTable;
 }): CsvImportPreview {
@@ -308,6 +401,8 @@ export function previewCsvImport(params: {
     idGenerator,
     reservedIds,
     partyIdRemap: incomingPartyIdRemap = {},
+    siteIdRemap: incomingSiteIdRemap = {},
+    transactionIdRemap: incomingTransactionIdRemap = {},
     allowEmptyRows = false,
     parsedOverride,
   } = params;
@@ -354,18 +449,74 @@ export function previewCsvImport(params: {
         })),
       ];
 
-      const transactionsPreview = sections.transactions
+      const sitesPreview = sections.sites
         ? previewCsvImport({
             csvText: '',
-            parsedOverride: sections.transactions,
+            parsedOverride: sections.sites,
             existing: { ...existing, parties: augmentedParties },
-            forcedType: 'transactions',
+            forcedType: 'sites',
             idGenerator,
             reservedIds,
             partyIdRemap: customersPreview.partyIdRemap,
             allowEmptyRows: true,
           })
+        : makeErrorPreview('sites', 0, '');
+
+      const augmentedSites = [
+        ...(existing.sites ?? []),
+        ...sitesPreview.sitesToInsert.map((s) => ({
+          ...s,
+          userId: undefined,
+        })),
+      ];
+
+      const transactionsPreview = sections.transactions
+        ? previewCsvImport({
+            csvText: '',
+            parsedOverride: sections.transactions,
+            existing: {
+              ...existing,
+              parties: augmentedParties,
+              sites: augmentedSites,
+            },
+            forcedType: 'transactions',
+            idGenerator,
+            reservedIds,
+            partyIdRemap: customersPreview.partyIdRemap,
+            siteIdRemap: sitesPreview.siteIdRemap,
+            allowEmptyRows: true,
+          })
         : makeErrorPreview('transactions', 0, '');
+
+      const partiesAfterTx = [
+        ...augmentedParties,
+        ...transactionsPreview.autoCreateParties.map((p) => ({
+          ...p,
+          userId: undefined,
+        })),
+      ];
+
+      const siteEntriesPreview = sections.site_entries
+        ? previewCsvImport({
+            csvText: '',
+            parsedOverride: sections.site_entries,
+            existing: {
+              ...existing,
+              parties: partiesAfterTx,
+              sites: augmentedSites,
+            },
+            forcedType: 'site_entries',
+            idGenerator,
+            reservedIds,
+            partyIdRemap: {
+              ...customersPreview.partyIdRemap,
+              ...transactionsPreview.partyIdRemap,
+            },
+            siteIdRemap: sitesPreview.siteIdRemap,
+            transactionIdRemap: transactionsPreview.transactionIdRemap,
+            allowEmptyRows: true,
+          })
+        : makeErrorPreview('site_entries', 0, '');
 
       const paymentsPreview = sections.payments
         ? previewCsvImport({
@@ -393,7 +544,9 @@ export function previewCsvImport(params: {
 
       const activePreviews = [
         sections.customers ? customersPreview : null,
+        sections.sites ? sitesPreview : null,
         sections.transactions ? transactionsPreview : null,
+        sections.site_entries ? siteEntriesPreview : null,
         sections.payments ? paymentsPreview : null,
         sections.products ? productsPreview : null,
       ].filter((p): p is CsvImportPreview => p !== null);
@@ -419,14 +572,20 @@ export function previewCsvImport(params: {
         transactionsToInsert: transactionsPreview.transactionsToInsert,
         paymentsToInsert: paymentsPreview.paymentsToInsert,
         productsToInsert: productsPreview.productsToInsert,
+        sitesToInsert: sitesPreview.sitesToInsert,
+        siteEntriesToInsert: siteEntriesPreview.siteEntriesToInsert,
         partyIdRemap: {
           ...customersPreview.partyIdRemap,
           ...transactionsPreview.partyIdRemap,
         },
+        siteIdRemap: sitesPreview.siteIdRemap,
+        transactionIdRemap: transactionsPreview.transactionIdRemap,
         errors: combinedErrors,
         sampleLabels: [
           ...customersPreview.sampleLabels,
+          ...sitesPreview.sampleLabels,
           ...transactionsPreview.sampleLabels,
+          ...siteEntriesPreview.sampleLabels,
           ...paymentsPreview.sampleLabels,
           ...productsPreview.sampleLabels,
         ].slice(0, 6),
@@ -467,7 +626,13 @@ export function previewCsvImport(params: {
   const transactionsToInsert: PreparedTransactionRow[] = [];
   const paymentsToInsert: PreparedPaymentRow[] = [];
   const productsToInsert: PreparedProductRow[] = [];
+  const sitesToInsert: PreparedSiteRow[] = [];
+  const siteEntriesToInsert: PreparedSiteEntryRow[] = [];
   const partyIdRemap: Record<string, string> = { ...incomingPartyIdRemap };
+  const siteIdRemap: Record<string, string> = { ...incomingSiteIdRemap };
+  const transactionIdRemap: Record<string, string> = {
+    ...incomingTransactionIdRemap,
+  };
 
   if (detectedType === 'customers') {
     const seenIds = new Set(existing.parties.map((p) => p.id));
@@ -543,7 +708,129 @@ export function previewCsvImport(params: {
         sampleLabels.push(`${prepared.name} (${prepared.type}, ${prepared.phone})`);
       }
     });
+  } else if (detectedType === 'sites') {
+    const existingSites = existing.sites ?? [];
+    const partyById = new Map<string, Party>();
+    const partyByNatural = new Map<string, Party>();
+    const partyByPhone = new Map<string, Party>();
+    const partiesByLowerName = new Map<string, Party[]>();
+
+    for (const p of existing.parties) {
+      partyById.set(p.id, p);
+      partyByNatural.set(partyNaturalKey(p.name, p.phone), p);
+      if (p.phone) partyByPhone.set(normalizePhone(p.phone), p);
+      const lower = p.name.trim().toLowerCase();
+      const bucket = partiesByLowerName.get(lower) ?? [];
+      bucket.push(p);
+      partiesByLowerName.set(lower, bucket);
+    }
+
+    const seenSiteIds = new Set(existingSites.map((s) => s.id));
+    const existingSiteKeys = new Set(
+      existingSites.map((s) => siteNaturalKey(s.name, s.location))
+    );
+    const seenBatchRawIds = new Set<string>();
+    const seenBatchKeys = new Set<string>();
+
+    parsed.rows.forEach((row, index) => {
+      const rowNumber = index + 2;
+      const name = (row.name ?? '').trim();
+      const location = (row.location ?? '').trim();
+
+      if (!name) {
+        errors.push({ rowNumber, message: 'Site name is required.' });
+        return;
+      }
+
+      const createdAt = parseIsoOrFallback(row.created_at ?? '');
+      const updatedAt = parseIsoOrFallback(row.updated_at ?? '');
+      if (!createdAt || !updatedAt) {
+        errors.push({
+          rowNumber,
+          message: `Invalid timestamp for site "${name}".`,
+        });
+        return;
+      }
+
+      const rawCustomerId = (row.customer_id ?? '').trim();
+      const mappedCustId = rawCustomerId
+        ? partyIdRemap[rawCustomerId] ?? rawCustomerId
+        : '';
+      const custName = (row.customer_name ?? '').trim();
+      const custPhone = normalizePhone(row.customer_phone ?? '');
+
+      let resolvedCust = mappedCustId ? partyById.get(mappedCustId) : undefined;
+      if (!resolvedCust && custName && custPhone) {
+        resolvedCust = partyByNatural.get(partyNaturalKey(custName, custPhone));
+      }
+      if (!resolvedCust && custPhone.length >= 10) {
+        resolvedCust = partyByPhone.get(custPhone);
+      }
+      if (!resolvedCust && custName) {
+        const matches = partiesByLowerName.get(custName.toLowerCase()) ?? [];
+        if (matches.length === 1) resolvedCust = matches[0];
+      }
+
+      const rawId = (row.id ?? '').trim();
+      const sKey = siteNaturalKey(name, location);
+      if (
+        (rawId && (seenSiteIds.has(rawId) || seenBatchRawIds.has(rawId))) ||
+        existingSiteKeys.has(sKey) ||
+        seenBatchKeys.has(sKey)
+      ) {
+        const existingSite = existingSites.find(
+          (s) =>
+            (rawId && s.id === rawId) || siteNaturalKey(s.name, s.location) === sKey
+        );
+        if (rawId && existingSite) {
+          siteIdRemap[rawId] = existingSite.id;
+        }
+        duplicateCount += 1;
+        return;
+      }
+
+      const siteId = allocateSafeId(
+        rawId,
+        seenSiteIds,
+        reservedIds?.sites,
+        idGenerator
+      );
+      if (rawId) {
+        seenBatchRawIds.add(rawId);
+        if (siteId !== rawId) {
+          siteIdRemap[rawId] = siteId;
+        }
+      }
+      seenSiteIds.add(siteId);
+      seenBatchKeys.add(sKey);
+
+      const prepared: PreparedSiteRow = {
+        id: siteId,
+        customerId: resolvedCust?.id ?? '',
+        name,
+        location,
+        createdAt,
+        updatedAt,
+      };
+      sitesToInsert.push(prepared);
+      if (sampleLabels.length < 5) {
+        sampleLabels.push(
+          location ? `${name} (${location})` : name
+        );
+      }
+    });
   } else if (detectedType === 'transactions') {
+    const existingSites = existing.sites ?? [];
+    const siteById = new Map<string, Site>();
+    const sitesByLowerName = new Map<string, Site[]>();
+    for (const s of existingSites) {
+      siteById.set(s.id, s);
+      const lower = s.name.trim().toLowerCase();
+      const bucket = sitesByLowerName.get(lower) ?? [];
+      bucket.push(s);
+      sitesByLowerName.set(lower, bucket);
+    }
+
     const partyById = new Map<string, Party>();
     const partyByNatural = new Map<string, Party>();
     const partyByPhone = new Map<string, Party>();
@@ -565,11 +852,17 @@ export function previewCsvImport(params: {
 
     const seenPartyIds = new Set(existing.parties.map((p) => p.id));
     const seenTxIds = new Set(existing.transactions.map((t) => t.id));
-    const seenTxKeys = new Set(
-      existing.transactions.map((t) =>
-        txNaturalKey(t.partyId, t.type, t.amount, t.date, t.note)
-      )
-    );
+    const existingTxByNatural = new Map<string, Transaction>();
+    const existingTxKeys = new Set<string>();
+    for (const t of existing.transactions) {
+      const k = txNaturalKey(t.partyId, t.type, t.amount, t.date, t.note);
+      existingTxKeys.add(k);
+      if (!existingTxByNatural.has(k)) {
+        existingTxByNatural.set(k, t);
+      }
+    }
+    const seenBatchRawIds = new Set<string>();
+    const seenBatchNoIdKeys = new Set<string>();
 
     parsed.rows.forEach((row, index) => {
       const rowNumber = index + 2;
@@ -654,18 +947,31 @@ export function previewCsvImport(params: {
         indexParty(createdParty);
       }
 
-      if (resolvedParty.type === 'supplier' && rawType !== 'gave') {
-        errors.push({
-          rowNumber,
-          message: `Supplier "${resolvedParty.name}" only supports "gave" (You Paid) entries.`,
-        });
-        return;
+      const rawSiteId = (row.site_id ?? '').trim();
+      const mappedSiteId = rawSiteId ? siteIdRemap[rawSiteId] ?? rawSiteId : '';
+      const siteName = (row.site_name ?? '').trim();
+      let resolvedSite = mappedSiteId ? siteById.get(mappedSiteId) : undefined;
+      if (!resolvedSite && siteName) {
+        const siteMatches = sitesByLowerName.get(siteName.toLowerCase()) ?? [];
+        if (siteMatches.length === 1) resolvedSite = siteMatches[0];
       }
 
       const note = (row.note ?? '').trim();
       const rawTxId = (row.id ?? row.transaction_id ?? '').trim();
       const tKey = txNaturalKey(resolvedParty.id, rawType, amount, isoDate, note);
-      if ((rawTxId && seenTxIds.has(rawTxId)) || seenTxKeys.has(tKey)) {
+      if (
+        (rawTxId && (seenTxIds.has(rawTxId) || seenBatchRawIds.has(rawTxId))) ||
+        existingTxKeys.has(tKey) ||
+        (!rawTxId && seenBatchNoIdKeys.has(tKey))
+      ) {
+        if (rawTxId) {
+          const matchedExisting =
+            existing.transactions.find((t) => t.id === rawTxId) ??
+            existingTxByNatural.get(tKey);
+          if (matchedExisting) {
+            transactionIdRemap[rawTxId] = matchedExisting.id;
+          }
+        }
         duplicateCount += 1;
         return;
       }
@@ -676,8 +982,15 @@ export function previewCsvImport(params: {
         reservedIds?.transactions,
         idGenerator
       );
+      if (rawTxId) {
+        seenBatchRawIds.add(rawTxId);
+        if (txId !== rawTxId) {
+          transactionIdRemap[rawTxId] = txId;
+        }
+      } else {
+        seenBatchNoIdKeys.add(tKey);
+      }
       seenTxIds.add(txId);
-      seenTxKeys.add(tKey);
 
       const prepared: PreparedTransactionRow = {
         id: txId,
@@ -688,6 +1001,11 @@ export function previewCsvImport(params: {
         paymentMethod: normalizePaymentMethod(row.payment_method),
         note,
         date: isoDate,
+        siteId: resolvedSite?.id ?? '',
+        billUri: (row.bill_uri ?? '').trim(),
+        billName: (row.bill_name ?? '').trim(),
+        billMime: (row.bill_mime ?? '').trim(),
+        attachmentPath: (row.attachment_path ?? '').trim(),
       };
       transactionsToInsert.push(prepared);
       if (sampleLabels.length < 5) {
@@ -696,13 +1014,177 @@ export function previewCsvImport(params: {
         );
       }
     });
+  } else if (detectedType === 'site_entries') {
+    const existingSites = existing.sites ?? [];
+    const existingEntries = existing.siteEntries ?? [];
+    const siteById = new Map<string, Site>();
+    const sitesByLowerName = new Map<string, Site[]>();
+    for (const s of existingSites) {
+      siteById.set(s.id, s);
+      const lower = s.name.trim().toLowerCase();
+      const bucket = sitesByLowerName.get(lower) ?? [];
+      bucket.push(s);
+      sitesByLowerName.set(lower, bucket);
+    }
+
+    const partyById = new Map<string, Party>();
+    const partyByNatural = new Map<string, Party>();
+    const partyByPhone = new Map<string, Party>();
+    const partiesByLowerName = new Map<string, Party[]>();
+    for (const p of existing.parties) {
+      partyById.set(p.id, p);
+      partyByNatural.set(partyNaturalKey(p.name, p.phone), p);
+      if (p.phone) partyByPhone.set(normalizePhone(p.phone), p);
+      const lower = p.name.trim().toLowerCase();
+      const bucket = partiesByLowerName.get(lower) ?? [];
+      bucket.push(p);
+      partiesByLowerName.set(lower, bucket);
+    }
+
+    const seenEntryIds = new Set(existingEntries.map((e) => e.id));
+    const existingEntryKeys = new Set(
+      existingEntries.map((e) =>
+        siteEntryNaturalKey(
+          e.siteId,
+          e.customerId,
+          e.type === 'got' ? 'got' : 'gave',
+          e.amount,
+          e.date,
+          e.note
+        )
+      )
+    );
+    const seenBatchRawIds = new Set<string>();
+    const seenBatchNoIdKeys = new Set<string>();
+
+    parsed.rows.forEach((row, index) => {
+      const rowNumber = index + 2;
+      const rawSiteId = (row.site_id ?? '').trim();
+      const mappedSiteId = rawSiteId ? siteIdRemap[rawSiteId] ?? rawSiteId : '';
+      const siteName = (row.site_name ?? '').trim();
+      let resolvedSite = mappedSiteId ? siteById.get(mappedSiteId) : undefined;
+      if (!resolvedSite && siteName) {
+        const matches = sitesByLowerName.get(siteName.toLowerCase()) ?? [];
+        if (matches.length === 1) resolvedSite = matches[0];
+      }
+      if (!resolvedSite) {
+        errors.push({
+          rowNumber,
+          message: `Missing matching site (${siteName || rawSiteId || 'unknown'}). Import Sites CSV first.`,
+        });
+        return;
+      }
+
+      const amount = Number(row.amount);
+      const isoDate = parseIsoOrFallback(row.date ?? '');
+      const rawType = (row.type ?? 'gave').trim().toLowerCase();
+      const entryType: TransactionType = rawType === 'got' ? 'got' : 'gave';
+      const billUri = (row.bill_uri ?? '').trim();
+      const billName = (row.bill_name ?? '').trim();
+      const billMime = (row.bill_mime ?? '').trim();
+      const attachmentPath = (row.attachment_path ?? '').trim();
+      const hasAttachment = Boolean(billUri || billName || attachmentPath);
+
+      if (Number.isNaN(amount) || (amount <= 0 && !hasAttachment) || amount < 0) {
+        errors.push({
+          rowNumber,
+          message: `Invalid site bill amount "${row.amount}".`,
+        });
+        return;
+      }
+      if (!isoDate) {
+        errors.push({
+          rowNumber,
+          message: `Invalid date "${row.date}".`,
+        });
+        return;
+      }
+
+      const rawCustId = (row.customer_id ?? '').trim();
+      const mappedCustId = rawCustId ? partyIdRemap[rawCustId] ?? rawCustId : '';
+      const custName = (row.customer_name ?? '').trim();
+      const custPhone = normalizePhone(row.customer_phone ?? '');
+      let resolvedCust = mappedCustId ? partyById.get(mappedCustId) : undefined;
+      if (!resolvedCust && custName && custPhone) {
+        resolvedCust = partyByNatural.get(partyNaturalKey(custName, custPhone));
+      }
+      if (!resolvedCust && custPhone.length >= 10) {
+        resolvedCust = partyByPhone.get(custPhone);
+      }
+      if (!resolvedCust && custName) {
+        const matches = partiesByLowerName.get(custName.toLowerCase()) ?? [];
+        if (matches.length === 1) resolvedCust = matches[0];
+      }
+
+      const customerId = resolvedCust?.id ?? '';
+      const rawTxId = (row.transaction_id ?? '').trim();
+      const transactionId = rawTxId
+        ? transactionIdRemap[rawTxId] ?? rawTxId
+        : '';
+      const note = (row.note ?? '').trim();
+      const rawId = (row.id ?? '').trim();
+      const eKey = siteEntryNaturalKey(
+        resolvedSite.id,
+        customerId,
+        entryType,
+        amount,
+        isoDate,
+        note
+      );
+
+      if (
+        (rawId && (seenEntryIds.has(rawId) || seenBatchRawIds.has(rawId))) ||
+        existingEntryKeys.has(eKey) ||
+        (!rawId && seenBatchNoIdKeys.has(eKey))
+      ) {
+        duplicateCount += 1;
+        return;
+      }
+
+      const entryId = allocateSafeId(
+        rawId,
+        seenEntryIds,
+        reservedIds?.siteEntries,
+        idGenerator
+      );
+      if (rawId) {
+        seenBatchRawIds.add(rawId);
+      } else {
+        seenBatchNoIdKeys.add(eKey);
+      }
+      seenEntryIds.add(entryId);
+
+      const prepared: PreparedSiteEntryRow = {
+        id: entryId,
+        siteId: resolvedSite.id,
+        siteName: resolvedSite.name,
+        customerId,
+        type: entryType,
+        transactionId,
+        amount,
+        note,
+        billUri,
+        billName,
+        billMime,
+        attachmentPath,
+        date: isoDate,
+      };
+      siteEntriesToInsert.push(prepared);
+      if (sampleLabels.length < 5) {
+        sampleLabels.push(
+          `${resolvedSite.name}: ₹${amount}${note ? ` (${note})` : ''}`
+        );
+      }
+    });
   } else if (detectedType === 'payments') {
     const seenIds = new Set(existing.payments.map((p) => p.id));
-    const seenKeys = new Set(
+    const existingKeys = new Set(
       existing.payments.map((p) =>
         paymentNaturalKey(p.type, p.amount, p.date, p.note)
       )
     );
+    const seenBatchRawIds = new Set<string>();
+    const seenBatchNoIdKeys = new Set<string>();
 
     parsed.rows.forEach((row, index) => {
       const rowNumber = index + 2;
@@ -735,14 +1217,22 @@ export function previewCsvImport(params: {
       const note = (row.note ?? '').trim();
       const rawId = (row.id ?? '').trim();
       const pKey = paymentNaturalKey(rawType, amount, isoDate, note);
-      if ((rawId && seenIds.has(rawId)) || seenKeys.has(pKey)) {
+      if (
+        (rawId && (seenIds.has(rawId) || seenBatchRawIds.has(rawId))) ||
+        existingKeys.has(pKey) ||
+        (!rawId && seenBatchNoIdKeys.has(pKey))
+      ) {
         duplicateCount += 1;
         return;
       }
 
       const id = allocateSafeId(rawId, seenIds, reservedIds?.payments, idGenerator);
+      if (rawId) {
+        seenBatchRawIds.add(rawId);
+      } else {
+        seenBatchNoIdKeys.add(pKey);
+      }
       seenIds.add(id);
-      seenKeys.add(pKey);
 
       const paymentMode = normalizePaymentMethod(
         row.payment_mode ?? row.payment_method
@@ -834,7 +1324,9 @@ export function previewCsvImport(params: {
     partiesToInsert.length +
     transactionsToInsert.length +
     paymentsToInsert.length +
-    productsToInsert.length;
+    productsToInsert.length +
+    sitesToInsert.length +
+    siteEntriesToInsert.length;
 
   return {
     entityType: detectedType,
@@ -847,7 +1339,11 @@ export function previewCsvImport(params: {
     transactionsToInsert,
     paymentsToInsert,
     productsToInsert,
+    sitesToInsert,
+    siteEntriesToInsert,
     partyIdRemap,
+    siteIdRemap,
+    transactionIdRemap,
     errors,
     sampleLabels,
   };

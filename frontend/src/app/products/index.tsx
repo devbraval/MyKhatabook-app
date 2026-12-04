@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { AppIcon } from '@/components/ui/AppIcon';
@@ -18,6 +19,7 @@ import { useKeyboardOverlap } from '@/components/ui/KeyboardShiftScrollView';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { productsRepo } from '@/db/repositories';
 import { useTheme } from '@/hooks/use-theme';
@@ -27,10 +29,12 @@ import { formatCurrency } from '@/utils/format';
 
 export default function ProductsScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
   const { products, isLoading, refreshLedger } = useLedger();
   const { containerRef: modalContainerRef, bottomOverlap } =
-    useKeyboardOverlap(35);
+    useKeyboardOverlap(8, { inModal: true });
 
   const [modalVisible, setModalVisible] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -76,17 +80,17 @@ export default function ProductsScreen() {
 
   const handleSave = async () => {
     if (!name.trim()) {
-      setError('Product name is required.');
+      setError(t('errProductNameRequired'));
       return;
     }
     const numPrice = Number(price || 0);
     const numStock = Number(stock || 0);
     if (Number.isNaN(numPrice) || numPrice < 0) {
-      setError('Price must be 0 or greater.');
+      setError(t('errPriceMin'));
       return;
     }
     if (Number.isNaN(numStock) || numStock < 0) {
-      setError('Stock must be 0 or greater.');
+      setError(t('errStockMin'));
       return;
     }
 
@@ -113,24 +117,28 @@ export default function ProductsScreen() {
       await refreshLedger();
       setModalVisible(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save product.');
+      setError(err instanceof Error ? err.message : t('errUnableSaveProduct'));
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDelete = (item: Product) => {
-    confirmAction('Delete Product', `Remove "${item.name}"?`, async () => {
-      await productsRepo.remove(user.id, item.id);
-      await refreshLedger();
-    });
+    confirmAction(
+      t('deleteProductTitle'),
+      t('removeProductMsg', { name: item.name }),
+      async () => {
+        await productsRepo.remove(user.id, item.id);
+        await refreshLedger();
+      }
+    );
   };
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Products Catalog"
-        subtitle={`${products.length} items in SQLite`}
+        title={t('productsCatalogTitle')}
+        subtitle={t('productsInSqlite', { count: products.length })}
         showBack
         fallbackHref="/(tabs)/profile"
         rightElement={
@@ -142,7 +150,7 @@ export default function ProductsScreen() {
             ]}>
             <AppIcon name="add" size={18} color={theme.primaryText} />
             <Text style={[styles.addBtnText, { color: theme.primaryText }]}>
-              Add
+              {t('add')}
             </Text>
           </Pressable>
         }
@@ -152,7 +160,10 @@ export default function ProductsScreen() {
         <FlatList
           data={products}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: Math.max(insets.bottom, Spacing.four) },
+          ]}
           refreshControl={
             <RefreshControl
               refreshing={isLoading}
@@ -171,8 +182,8 @@ export default function ProductsScreen() {
                   {item.name}
                 </Text>
                 <Text style={[styles.meta, { color: theme.textSecondary }]}>
-                  {item.sku ? `SKU: ${item.sku} • ` : ''}
-                  Stock: {item.stock} {item.unit}
+                  {item.sku ? t('skuPrefix', { sku: item.sku }) : ''}
+                  {t('stockPrefix', { stock: item.stock, unit: item.unit })}
                 </Text>
               </View>
               <View style={styles.right}>
@@ -201,10 +212,10 @@ export default function ProductsScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <Text style={[styles.emptyTitle, { color: theme.text }]}>
-                No products yet
+                {t('noProductsYet')}
               </Text>
               <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-                Tap Add above to store products offline and include them in CSV exports and backups.
+                {t('noProductsSub')}
               </Text>
             </View>
           }
@@ -214,6 +225,7 @@ export default function ProductsScreen() {
       <Modal
         visible={modalVisible}
         transparent
+        statusBarTranslucent
         animationType="fade"
         onRequestClose={() => setModalVisible(false)}>
         <View
@@ -233,25 +245,25 @@ export default function ProductsScreen() {
                 showsVerticalScrollIndicator={false}
                 bounces={false}>
                 <Text style={[styles.modalTitle, { color: theme.text }]}>
-                  {editingProduct ? 'Edit Product' : 'Add Product'}
+                  {editingProduct ? t('editProduct') : t('addProduct')}
                 </Text>
 
                 <FormInput
-                  label="Product Name"
-                  placeholder="e.g. Basmati Rice 5kg"
+                  label={t('productNameLabel')}
+                  placeholder={t('productNamePlaceholder')}
                   value={name}
                   onChangeText={setName}
                 />
                 <FormInput
-                  label="SKU / Code (Optional)"
-                  placeholder="e.g. RICE-05"
+                  label={t('skuCodeLabel')}
+                  placeholder={t('skuCodePlaceholder')}
                   value={sku}
                   onChangeText={setSku}
                 />
                 <View style={styles.rowInputs}>
                   <View style={styles.halfInput}>
                     <FormInput
-                      label="Price"
+                      label={t('priceLabel')}
                       prefix="₹"
                       placeholder="0"
                       value={price}
@@ -261,7 +273,7 @@ export default function ProductsScreen() {
                   </View>
                   <View style={styles.halfInput}>
                     <FormInput
-                      label="Stock"
+                      label={t('stockLabel')}
                       placeholder="0"
                       value={stock}
                       onChangeText={setStock}
@@ -270,8 +282,8 @@ export default function ProductsScreen() {
                   </View>
                 </View>
                 <FormInput
-                  label="Unit"
-                  placeholder="pcs / kg / box"
+                  label={t('unitLabel')}
+                  placeholder={t('unitPlaceholder')}
                   value={unit}
                   onChangeText={setUnit}
                 />
@@ -280,13 +292,13 @@ export default function ProductsScreen() {
 
                 <View style={styles.modalActions}>
                   <PrimaryButton
-                    title="Cancel"
+                    title={t('cancel')}
                     variant="outline"
                     style={styles.halfBtn}
                     onPress={() => setModalVisible(false)}
                   />
                   <PrimaryButton
-                    title={isSaving ? 'Saving...' : 'Save'}
+                    title={isSaving ? t('saving') : t('save')}
                     style={styles.halfBtn}
                     onPress={handleSave}
                     disabled={isSaving}
@@ -329,10 +341,10 @@ const styles = StyleSheet.create({
     padding: Spacing.three,
     gap: 10,
   },
-  info: { flex: 1, gap: 3 },
+  info: { flex: 1, minWidth: 0, gap: 3 },
   name: { fontSize: 15, fontWeight: '700' },
   meta: { fontSize: 12 },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  right: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   price: { fontSize: 15, fontWeight: '700' },
   iconBtn: { padding: 4 },
   emptyCard: {
@@ -357,14 +369,14 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 440,
-    maxHeight: '90%',
+    maxHeight: '88%',
     borderWidth: 1,
     borderRadius: Radius.lg,
     padding: Spacing.three,
   },
   modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: Spacing.two },
   rowInputs: { flexDirection: 'row', gap: 10 },
-  halfInput: { flex: 1 },
+  halfInput: { flex: 1, minWidth: 0 },
   error: { fontSize: 13, marginBottom: Spacing.two },
   modalActions: { flexDirection: 'row', gap: 10 },
   halfBtn: { flex: 1 },

@@ -34,12 +34,19 @@ export function SummaryCard({
         },
       ]}>
       <View style={styles.column}>
-        <Text style={[styles.label, { color: theme.textSecondary }]}>{leftLabel}</Text>
+        <Text
+          style={[styles.label, { color: theme.textSecondary }]}
+          numberOfLines={2}>
+          {leftLabel}
+        </Text>
         <Text
           style={[
             styles.amount,
             { color: leftTone === 'get' ? theme.get : theme.give },
-          ]}>
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.72}>
           {formatCurrency(leftAmount)}
         </Text>
       </View>
@@ -47,12 +54,19 @@ export function SummaryCard({
       <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
       <View style={styles.column}>
-        <Text style={[styles.label, { color: theme.textSecondary }]}>{rightLabel}</Text>
+        <Text
+          style={[styles.label, { color: theme.textSecondary }]}
+          numberOfLines={2}>
+          {rightLabel}
+        </Text>
         <Text
           style={[
             styles.amount,
             { color: rightTone === 'get' ? theme.get : theme.give },
-          ]}>
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.72}>
           {formatCurrency(rightAmount)}
         </Text>
       </View>
@@ -71,7 +85,9 @@ const styles = StyleSheet.create({
   },
   column: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
+    paddingHorizontal: 6,
     gap: 4,
   },
   divider: {
@@ -79,11 +95,13 @@ const styles = StyleSheet.create({
     height: 36,
   },
   label: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '500',
+    textAlign: 'center',
   },
   amount: {
     fontSize: 20,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

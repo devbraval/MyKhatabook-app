@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 
 import { authRepo } from '@/db/repositories';
+import { loginOrCreateDemoAccount } from '@/db/seedDemoData';
 import { UserProfile } from '@/types/khatabook';
 
 interface AuthContextValue {
@@ -14,6 +15,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   isHydrating: boolean;
   login: (input: { number: string; password: string }) => Promise<UserProfile>;
+  loginDemo: () => Promise<UserProfile>;
   register: (input: {
     name: string;
     businessName: string;
@@ -67,6 +69,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const loginDemo = useCallback(async () => {
+    const demoUser = await loginOrCreateDemoAccount();
+    setUser(demoUser);
+    return demoUser;
+  }, []);
+
   const register = useCallback(
     async (input: {
       name: string;
@@ -108,6 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: Boolean(user),
         isHydrating,
         login,
+        loginDemo,
         register,
         updateProfile,
         refreshProfile,

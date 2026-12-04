@@ -46,7 +46,13 @@ export function PrimaryButton({
         },
         style,
       ]}>
-      <Text style={[styles.text, { color: textColor }]}>{title}</Text>
+      <Text
+        style={[styles.text, { color: textColor }]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}>
+        {title}
+      </Text>
     </Pressable>
   );
 }
@@ -57,11 +63,12 @@ const styles = StyleSheet.create({
     borderRadius: Radius.md,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
     paddingVertical: 12,
   },
   text: {
     fontSize: 15,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

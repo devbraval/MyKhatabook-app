@@ -2,6 +2,7 @@ import {
   partiesRepo,
   paymentsRepo,
   productsRepo,
+  sitesRepo,
   transactionsRepo,
 } from '@/db/repositories';
 import { shareOrDownloadFile } from '@/services/fileSharing';
@@ -11,12 +12,16 @@ import {
   ExportPeriod,
   Party,
   Product,
+  ReportFilterSpec,
+  Site,
+  SiteEntry,
   Transaction,
   UserProfile,
 } from '@/types/khatabook';
 import { serializeCsv, serializeCsvSections } from '@/utils/csv';
 import { formatPaymentMethod } from '@/utils/format';
 import {
+  buildScopedReportData,
   computeCashbookSummary,
   computeMonthlyBreakdown,
   computePaymentMethodBreakdown,
@@ -60,11 +65,17 @@ export function buildCustomersCsv(
 
 export function buildTransactionsCsv(
   transactions: Transaction[],
-  parties: Party[]
+  parties: Party[],
+  sites: Site[] = [],
+  attachmentPathsByUri: Record<string, string> = {}
 ): string {
   const partyById: Record<string, Party> = {};
   for (const p of parties) {
     partyById[p.id] = p;
+  }
+  const siteById: Record<string, Site> = {};
+  for (const s of sites) {
+    siteById[s.id] = s;
   }
 
   return serializeCsv(
@@ -79,9 +90,16 @@ export function buildTransactionsCsv(
       'payment_method',
       'note',
       'date',
+      'site_id',
+      'site_name',
+      'bill_uri',
+      'bill_name',
+      'bill_mime',
+      'attachment_path',
     ],
     transactions.map((tx) => {
       const party = partyById[tx.partyId];
+      const billUri = tx.billUri ?? '';
       return [
         tx.id,
         tx.partyId,
@@ -93,6 +111,99 @@ export function buildTransactionsCsv(
         normalizePaymentMethod(tx.paymentMethod),
         tx.note ?? '',
         tx.date,
+        tx.siteId ?? '',
+        tx.siteId ? siteById[tx.siteId]?.name ?? '' : '',
+        billUri,
+        tx.billName ?? '',
+        tx.billMime ?? '',
+        billUri ? attachmentPathsByUri[billUri] ?? '' : '',
+      ];
+    })
+  );
+}
+
+export function buildSitesCsv(sites: Site[], parties: Party[]): string {
+  const partyById: Record<string, Party> = {};
+  for (const p of parties) {
+    partyById[p.id] = p;
+  }
+
+  return serializeCsv(
+    [
+      'id',
+      'customer_id',
+      'customer_name',
+      'customer_phone',
+      'name',
+      'location',
+      'created_at',
+      'updated_at',
+    ],
+    sites.map((s) => {
+      const customer = s.customerId ? partyById[s.customerId] : undefined;
+      return [
+        s.id,
+        s.customerId ?? '',
+        customer?.name ?? '',
+        customer?.phone ?? '',
+        s.name,
+        s.location ?? '',
+        s.createdAt,
+        s.updatedAt,
+      ];
+    })
+  );
+}
+
+export function buildSiteEntriesCsv(
+  siteEntries: SiteEntry[],
+  sites: Site[],
+  parties: Party[],
+  attachmentPathsByUri: Record<string, string> = {}
+): string {
+  const siteById: Record<string, Site> = {};
+  for (const s of sites) siteById[s.id] = s;
+  const partyById: Record<string, Party> = {};
+  for (const p of parties) partyById[p.id] = p;
+
+  return serializeCsv(
+    [
+      'id',
+      'site_id',
+      'site_name',
+      'customer_id',
+      'customer_name',
+      'customer_phone',
+      'type',
+      'transaction_id',
+      'amount',
+      'note',
+      'bill_uri',
+      'bill_name',
+      'bill_mime',
+      'attachment_path',
+      'date',
+    ],
+    siteEntries.map((entry) => {
+      const site = siteById[entry.siteId];
+      const customer = entry.customerId ? partyById[entry.customerId] : undefined;
+      const billUri = entry.billUri ?? '';
+      return [
+        entry.id,
+        entry.siteId,
+        site?.name ?? '',
+        entry.customerId ?? '',
+        customer?.name ?? '',
+        customer?.phone ?? '',
+        entry.type === 'got' ? 'got' : 'gave',
+        entry.transactionId ?? '',
+        entry.amount,
+        entry.note ?? '',
+        billUri,
+        entry.billName ?? '',
+        entry.billMime ?? '',
+        billUri ? attachmentPathsByUri[billUri] ?? '' : '',
+        entry.date,
       ];
     })
   );
@@ -134,12 +245,24 @@ export function buildCompleteAccountCsv(params: {
   transactions: Transaction[];
   payments: CashbookEntry[];
   products: Product[];
+  sites?: Site[];
+  siteEntries?: SiteEntry[];
 }): string {
-  const { user, parties, transactions, payments, products } = params;
+  const {
+    user,
+    parties,
+    transactions,
+    payments,
+    products,
+    sites = [],
+    siteEntries = [],
+  } = params;
   const { balanceByParty, summary } = computeSummaryTotals(parties, transactions);
   const cashbookSummary = computeCashbookSummary(payments);
   const partyById: Record<string, Party> = {};
   for (const p of parties) partyById[p.id] = p;
+  const siteById: Record<string, Site> = {};
+  for (const s of sites) siteById[s.id] = s;
 
   return serializeCsvSections([
     ['MyKhata Complete Account Export'],
@@ -153,6 +276,7 @@ export function buildCompleteAccountCsv(params: {
     ['Total Payable', summary.youWillGive],
     ['Total Paid to Suppliers', summary.totalPaidToSuppliers],
     ['Net Cashbook', cashbookSummary.netCash],
+    ['Builder Sites Count', sites.length],
     [],
     ['CUSTOMERS & SUPPLIERS'],
     ['id', 'name', 'phone', 'type', 'balance', 'created_at', 'updated_at'],
@@ -166,6 +290,31 @@ export function buildCompleteAccountCsv(params: {
       p.updatedAt,
     ]),
     [],
+    ['BUILDER SITES'],
+    [
+      'id',
+      'customer_id',
+      'customer_name',
+      'customer_phone',
+      'name',
+      'location',
+      'created_at',
+      'updated_at',
+    ],
+    ...sites.map((s) => {
+      const cust = s.customerId ? partyById[s.customerId] : undefined;
+      return [
+        s.id,
+        s.customerId ?? '',
+        cust?.name ?? '',
+        cust?.phone ?? '',
+        s.name,
+        s.location ?? '',
+        s.createdAt,
+        s.updatedAt,
+      ];
+    }),
+    [],
     ['PARTY TRANSACTIONS'],
     [
       'id',
@@ -178,6 +327,11 @@ export function buildCompleteAccountCsv(params: {
       'payment_method',
       'note',
       'date',
+      'site_id',
+      'site_name',
+      'bill_uri',
+      'bill_name',
+      'bill_mime',
     ],
     ...transactions.map((tx) => {
       const party = partyById[tx.partyId];
@@ -192,6 +346,48 @@ export function buildCompleteAccountCsv(params: {
         normalizePaymentMethod(tx.paymentMethod),
         tx.note ?? '',
         tx.date,
+        tx.siteId ?? '',
+        tx.siteId ? siteById[tx.siteId]?.name ?? '' : '',
+        tx.billUri ?? '',
+        tx.billName ?? '',
+        tx.billMime ?? '',
+      ];
+    }),
+    [],
+    ['SITE BILLS'],
+    [
+      'id',
+      'site_id',
+      'site_name',
+      'customer_id',
+      'customer_name',
+      'customer_phone',
+      'type',
+      'transaction_id',
+      'amount',
+      'note',
+      'bill_uri',
+      'bill_name',
+      'bill_mime',
+      'date',
+    ],
+    ...siteEntries.map((entry) => {
+      const cust = entry.customerId ? partyById[entry.customerId] : undefined;
+      return [
+        entry.id,
+        entry.siteId,
+        siteById[entry.siteId]?.name ?? '',
+        entry.customerId ?? '',
+        cust?.name ?? '',
+        cust?.phone ?? '',
+        entry.type === 'got' ? 'got' : 'gave',
+        entry.transactionId ?? '',
+        entry.amount,
+        entry.note ?? '',
+        entry.billUri ?? '',
+        entry.billName ?? '',
+        entry.billMime ?? '',
+        entry.date,
       ];
     }),
     [],
@@ -225,12 +421,15 @@ export async function exportEntityCsv(
   user: UserProfile,
   kind: CsvEntityType | 'complete'
 ): Promise<{ filename: string; uri: string }> {
-  const [parties, transactions, payments, products] = await Promise.all([
-    partiesRepo.listByUser(user.id),
-    transactionsRepo.listByUser(user.id),
-    paymentsRepo.listByUser(user.id),
-    productsRepo.listByUser(user.id),
-  ]);
+  const [parties, transactions, payments, products, sites, siteEntries] =
+    await Promise.all([
+      partiesRepo.listByUser(user.id),
+      transactionsRepo.listByUser(user.id),
+      paymentsRepo.listByUser(user.id),
+      productsRepo.listByUser(user.id),
+      sitesRepo.listSitesByUser(user.id),
+      sitesRepo.listEntriesByUser(user.id),
+    ]);
 
   const { balanceByParty } = computeSummaryTotals(parties, transactions);
   const stamp = getDateStamp();
@@ -241,11 +440,15 @@ export async function exportEntityCsv(
   if (kind === 'customers') {
     csvContent = buildCustomersCsv(parties, balanceByParty);
   } else if (kind === 'transactions') {
-    csvContent = buildTransactionsCsv(transactions, parties);
+    csvContent = buildTransactionsCsv(transactions, parties, sites);
   } else if (kind === 'payments') {
     csvContent = buildPaymentsCsv(payments);
   } else if (kind === 'products') {
     csvContent = buildProductsCsv(products);
+  } else if (kind === 'sites') {
+    csvContent = buildSitesCsv(sites, parties);
+  } else if (kind === 'site_entries') {
+    csvContent = buildSiteEntriesCsv(siteEntries, sites, parties);
   } else {
     filename = `mykhata-complete-data-${stamp}.csv`;
     csvContent = buildCompleteAccountCsv({
@@ -254,6 +457,8 @@ export async function exportEntityCsv(
       transactions,
       payments,
       products,
+      sites,
+      siteEntries,
     });
   }
 
@@ -271,17 +476,25 @@ export async function exportReportFile(
   user: UserProfile,
   format: 'pdf' | 'csv',
   period: ExportPeriod,
-  scope: PdfReportScope = 'all'
+  scopeOrFilter: PdfReportScope | ReportFilterSpec = { scope: 'all' }
 ): Promise<{ filename: string; uri: string }> {
-  const [parties, allTransactions, allPayments] = await Promise.all([
-    partiesRepo.listByUser(user.id),
-    transactionsRepo.listByUser(user.id),
-    paymentsRepo.listByUser(user.id),
-  ]);
+  const [parties, allTransactions, allPayments, allSites, allSiteEntries] =
+    await Promise.all([
+      partiesRepo.listByUser(user.id),
+      transactionsRepo.listByUser(user.id),
+      paymentsRepo.listByUser(user.id),
+      sitesRepo.listSitesByUser(user.id),
+      sitesRepo.listEntriesByUser(user.id),
+    ]);
 
   const range = getExportPeriodInfo(period);
-  const transactions = filterItemsByDateRange(
+  const periodTransactions = filterItemsByDateRange(
     allTransactions,
+    range.start,
+    range.end
+  );
+  const periodSiteEntries = filterItemsByDateRange(
+    allSiteEntries,
     range.start,
     range.end
   );
@@ -291,18 +504,21 @@ export async function exportReportFile(
     range.end
   );
 
-  const { summary } = computeSummaryTotals(parties, transactions);
+  const isLegacyScope = typeof scopeOrFilter === 'string';
+  const legacyScope: PdfReportScope = isLegacyScope ? scopeOrFilter : 'parties';
+  const reportFilter: ReportFilterSpec = isLegacyScope
+    ? { scope: 'all' }
+    : scopeOrFilter;
+
+  const scoped = buildScopedReportData({
+    filter: reportFilter,
+    parties,
+    transactions: periodTransactions,
+    sites: allSites,
+    siteEntries: periodSiteEntries,
+  });
+
   const cashbookSummary = computeCashbookSummary(cashbookEntries);
-  const partyMethodBreakdown = computePaymentMethodBreakdown(
-    parties,
-    transactions,
-    []
-  );
-  const partyMonthlyBreakdown = computeMonthlyBreakdown(
-    parties,
-    transactions,
-    []
-  );
   const cashbookMethodBreakdown = computePaymentMethodBreakdown(
     [],
     [],
@@ -315,27 +531,33 @@ export async function exportReportFile(
   );
 
   const stamp = getDateStamp();
-  const filePrefix =
-    scope === 'parties'
+  const filePrefix = isLegacyScope
+    ? legacyScope === 'parties'
       ? 'mykhata-parties-report'
-      : scope === 'cashbook'
+      : legacyScope === 'cashbook'
         ? 'mykhata-cashbook-report'
-        : 'mykhata-report';
+        : 'mykhata-report'
+    : `mykhata-${reportFilter.scope}-report`;
 
   if (format === 'pdf') {
     const filename = `${filePrefix}-${range.period}-${stamp}.pdf`;
     const pdfBytes = buildPdfReportBytes({
       user,
       periodLabel: range.label,
-      scope,
-      summary,
+      scope: legacyScope,
+      reportFilter: isLegacyScope ? undefined : reportFilter,
+      scopeLabel: isLegacyScope ? undefined : scoped.scopeLabel,
+      sites: scoped.sites,
+      siteEntries: scoped.siteEntries,
+      sitesTotalAmount: scoped.sitesTotalAmount,
+      summary: scoped.summary,
       cashbookSummary,
-      paymentMethodBreakdown: partyMethodBreakdown,
-      monthlyBreakdown: partyMonthlyBreakdown,
+      paymentMethodBreakdown: scoped.paymentMethodBreakdown,
+      monthlyBreakdown: scoped.monthlyBreakdown,
       cashbookPaymentMethodBreakdown: cashbookMethodBreakdown,
       cashbookMonthlyBreakdown,
-      parties,
-      transactions,
+      parties: scoped.parties,
+      transactions: scoped.transactions,
       cashbookEntries,
     });
 
@@ -351,81 +573,282 @@ export async function exportReportFile(
   }
 
   const partyById: Record<string, Party> = {};
-  for (const p of parties) partyById[p.id] = p;
+  for (const p of scoped.parties) partyById[p.id] = p;
+  const siteById: Record<string, (typeof scoped.sites)[number]> = {};
+  for (const s of scoped.sites) siteById[s.id] = s;
 
-  const includeParties = scope === 'parties' || scope === 'all';
-  const includeCashbook = scope === 'cashbook' || scope === 'all';
+  const includeParties = legacyScope === 'parties' || legacyScope === 'all';
+  const includeCashbook =
+    isLegacyScope && (legacyScope === 'cashbook' || legacyScope === 'all');
 
   const sections: (string | number)[][] = [
     [
-      scope === 'parties'
-        ? 'MyKhata Parties Report'
-        : scope === 'cashbook'
-          ? 'MyKhata Cashbook Report'
-          : 'MyKhata Business Report (Parties & Cashbook Separated)',
+      isLegacyScope
+        ? legacyScope === 'parties'
+          ? 'MyKhata Parties Report'
+          : legacyScope === 'cashbook'
+            ? 'MyKhata Cashbook Report'
+            : 'MyKhata Business Report (Parties & Cashbook Separated)'
+        : `MyKhata Report (${scoped.scopeLabel})`,
     ],
     ['Report Period', range.label],
+    ...(!isLegacyScope ? [['Filter Scope', scoped.scopeLabel]] : []),
     ['Business', user.businessName],
     ['Owner', user.name],
     ['Mobile', user.number],
     ['Generated On', stamp],
   ];
 
+  const isSinglePartyReport =
+    !isLegacyScope &&
+    (reportFilter.scope === 'customer' || reportFilter.scope === 'supplier');
+
   if (includeParties) {
+    const isFocusedSingleScope =
+      !isLegacyScope &&
+      (reportFilter.scope === 'customer' ||
+        reportFilter.scope === 'supplier' ||
+        reportFilter.scope === 'site');
+
+    const isSiteAllSections =
+      !isLegacyScope &&
+      reportFilter.scope === 'site' &&
+      (!reportFilter.siteSubFilter || reportFilter.siteSubFilter === 'all');
+
+    const txIdSet = new Set(scoped.transactions.map((t) => t.id));
+    const linkedEntryByTxId: Record<string, (typeof scoped.siteEntries)[number]> = {};
+    for (const entry of scoped.siteEntries) {
+      if (entry.transactionId) linkedEntryByTxId[entry.transactionId] = entry;
+    }
+    const unlinkedSiteEntries = scoped.siteEntries.filter(
+      (entry) => !entry.transactionId || !txIdSet.has(entry.transactionId)
+    );
+
+    const buildUnifiedCsvRows = (
+      txList: typeof scoped.transactions,
+      extraEntries: typeof scoped.siteEntries
+    ) => {
+      const combined = [
+        ...txList.map((tx) => {
+          const party = partyById[tx.partyId];
+          const linked = linkedEntryByTxId[tx.id];
+          const siteId = tx.siteId ?? linked?.siteId;
+          const siteName = siteId ? siteById[siteId]?.name ?? '' : '';
+          const actionLabel =
+            party?.type === 'supplier'
+              ? tx.type === 'got'
+                ? 'Purchase'
+                : 'Payment'
+              : tx.type === 'gave'
+                ? 'You Gave'
+                : 'You Got';
+          return {
+            date: tx.date,
+            partyId: tx.partyId,
+            row: [
+              tx.date.slice(0, 10),
+              party?.name ?? 'Unknown',
+              party?.type ?? 'customer',
+              siteName,
+              actionLabel,
+              formatPaymentMethod(tx.paymentMethod),
+              tx.amount,
+              tx.note || linked?.note || '',
+              linked?.billName ?? '',
+            ],
+          };
+        }),
+        ...extraEntries.map((entry) => {
+          const linkedParty = entry.customerId
+            ? partyById[entry.customerId]
+            : undefined;
+          const isGot = entry.type === 'got';
+          const typeLabel =
+            linkedParty?.type === 'supplier'
+              ? isGot
+                ? 'Purchase'
+                : 'Payment'
+              : isGot
+                ? 'You Got'
+                : 'You Gave';
+          return {
+            date: entry.date,
+            partyId: entry.customerId,
+            row: [
+              entry.date.slice(0, 10),
+              linkedParty?.name ?? '',
+              linkedParty?.type ?? '',
+              siteById[entry.siteId]?.name ?? 'Site',
+              typeLabel,
+              'Site Bill',
+              entry.amount,
+              entry.note ?? '',
+              entry.billName ?? '',
+            ],
+          };
+        }),
+      ];
+      combined.sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      );
+      return combined;
+    };
+
+    const mapTxRow = (tx: (typeof scoped.transactions)[number]) => {
+      const party = partyById[tx.partyId];
+      const siteName = tx.siteId ? siteById[tx.siteId]?.name ?? '' : '';
+      const actionLabel =
+        party?.type === 'supplier'
+          ? tx.type === 'got'
+            ? 'Purchase'
+            : 'Payment'
+          : tx.type === 'gave'
+            ? 'You Gave'
+            : 'You Got';
+      return [
+        tx.date.slice(0, 10),
+        party?.name ?? 'Unknown',
+        party?.type ?? 'customer',
+        siteName,
+        actionLabel,
+        formatPaymentMethod(tx.paymentMethod),
+        tx.amount,
+        tx.note ?? '',
+      ];
+    };
+
+    const txHeader = [
+      'Date',
+      'Party',
+      'Party Type',
+      'Site',
+      'Entry Type',
+      'Payment Method',
+      'Amount',
+      'Note',
+    ];
+
+    const unifiedHeader = [
+      ...txHeader,
+      'Attachment',
+    ];
+
     sections.push(
       [],
-      ['PARTIES SUMMARY', 'Amount (INR)'],
-      ['Customer Receivable', summary.youWillGet],
-      ['Total Payable', summary.youWillGive],
-      ['Total Paid to Suppliers', summary.totalPaidToSuppliers],
+      ['SUMMARY', 'Amount (INR)'],
+      ['Customer Receivable', scoped.summary.youWillGet],
+      ['Total Payable', scoped.summary.youWillGive],
+      ['Total Paid to Suppliers', scoped.summary.totalPaidToSuppliers],
+      ['Builder Sites Total', scoped.sitesTotalAmount],
       [],
-      ['Parties Month-wise Breakdown'],
+      ['Month-wise Breakdown'],
       ['Month', 'Received', 'Paid', 'Customer Credit Given'],
-      ...partyMonthlyBreakdown.map((m) => [
+      ...scoped.monthlyBreakdown.map((m) => [
         m.label,
         m.received,
         m.paid,
         m.customerCredit,
-      ]),
-      [],
-      ['Parties Payment Method Breakdown'],
-      ['Method', 'Received', 'Paid', 'Credit Given'],
-      ...VALID_PAYMENT_METHODS.map((method) => [
-        formatPaymentMethod(method),
-        partyMethodBreakdown.received[method] ?? 0,
-        partyMethodBreakdown.paid[method] ?? 0,
-        partyMethodBreakdown.creditGiven[method] ?? 0,
-      ]),
-      [],
-      ['Party Transactions'],
-      [
-        'Date',
-        'Party',
-        'Party Type',
-        'Entry Type',
-        'Payment Method',
-        'Amount',
-        'Note',
-      ],
-      ...transactions.map((tx) => {
-        const party = partyById[tx.partyId];
-        const actionLabel =
-          party?.type === 'supplier'
-            ? 'You Paid'
-            : tx.type === 'gave'
-              ? 'You Gave'
-              : 'You Got';
-        return [
-          tx.date.slice(0, 10),
-          party?.name ?? 'Unknown',
-          party?.type ?? 'customer',
-          actionLabel,
-          formatPaymentMethod(tx.paymentMethod),
-          tx.amount,
-          tx.note ?? '',
-        ];
-      })
+      ])
     );
+
+    if (isFocusedSingleScope) {
+      const allUnified = buildUnifiedCsvRows(
+        scoped.transactions,
+        unlinkedSiteEntries
+      );
+      if (isSiteAllSections) {
+        const custRows = allUnified
+          .filter(
+            (item) => !item.partyId || partyById[item.partyId]?.type !== 'supplier'
+          )
+          .map((item) => item.row);
+        const suppRows = allUnified
+          .filter(
+            (item) => item.partyId && partyById[item.partyId]?.type === 'supplier'
+          )
+          .map((item) => item.row);
+        sections.push(
+          [],
+          ['Section 1: Customer Transactions (Site)'],
+          unifiedHeader,
+          ...custRows,
+          [],
+          ['Section 2: Supplier Transactions (Site)'],
+          unifiedHeader,
+          ...suppRows
+        );
+      } else {
+        sections.push(
+          [],
+          [
+            reportFilter.scope === 'site'
+              ? reportFilter.siteSubFilter === 'supplier'
+                ? 'Supplier Site Transactions'
+                : 'Customer Site Transactions'
+              : reportFilter.reportMode === 'site_wise'
+                ? 'Site-wise Transactions'
+                : 'Party Transactions',
+          ],
+          unifiedHeader,
+          ...allUnified.map((item) => item.row)
+        );
+      }
+    } else {
+      sections.push(
+        [],
+        ['Party Transactions'],
+        txHeader,
+        ...scoped.transactions.map(mapTxRow)
+      );
+
+      if (
+        scoped.siteEntries.length > 0 ||
+        (!isLegacyScope &&
+          (reportFilter.scope === 'all_suppliers' ||
+            reportFilter.scope === 'all_customers'))
+      ) {
+        const mapSiteRow = (entry: (typeof scoped.siteEntries)[number]) => {
+          const linkedParty = entry.customerId
+            ? partyById[entry.customerId]
+            : undefined;
+          const isGot = entry.type === 'got';
+          const typeLabel =
+            linkedParty?.type === 'supplier'
+              ? isGot
+                ? 'Purchase'
+                : 'Payment'
+              : isGot
+                ? 'You Got'
+                : 'You Gave';
+          return [
+            entry.date.slice(0, 10),
+            siteById[entry.siteId]?.name ?? 'Site',
+            linkedParty?.name ?? '',
+            linkedParty?.type ?? '',
+            typeLabel,
+            entry.amount,
+            entry.note ?? '',
+            entry.billName ?? '',
+          ];
+        };
+        const siteHeader = [
+          'Date',
+          'Site',
+          'Party',
+          'Party Type',
+          'Type',
+          'Amount',
+          'Note',
+          'Attachment',
+        ];
+        sections.push(
+          [],
+          ['Site Transactions & Bills'],
+          siteHeader,
+          ...scoped.siteEntries.map(mapSiteRow)
+        );
+      }
+    }
   }
 
   if (includeCashbook) {
@@ -443,14 +866,6 @@ export async function exportReportFile(
         m.received,
         m.paid,
         m.received - m.paid,
-      ]),
-      [],
-      ['Cashbook Payment Method Breakdown'],
-      ['Method', 'Cash In', 'Cash Out'],
-      ...VALID_PAYMENT_METHODS.map((method) => [
-        formatPaymentMethod(method),
-        cashbookMethodBreakdown.received[method] ?? 0,
-        cashbookMethodBreakdown.paid[method] ?? 0,
       ]),
       [],
       ['Cashbook Entries'],

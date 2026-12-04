@@ -1,65 +1,62 @@
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ReportFilterBar } from '@/components/khatabook/ReportFilterBar';
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { useTheme } from '@/hooks/use-theme';
 import { exportEntityCsv, exportReportFile } from '@/services/exportService';
-import { CsvEntityType, ExportPeriod } from '@/types/khatabook';
-import { type PdfReportScope } from '@/utils/pdfReport';
-
-const CSV_OPTIONS: {
-  key: CsvEntityType | 'complete';
-  title: string;
-  subtitle: string;
-}[] = [
-  {
-    key: 'customers',
-    title: 'Customers & Suppliers CSV',
-    subtitle: 'Export party names, phones, types & balances',
-  },
-  {
-    key: 'transactions',
-    title: 'Transactions CSV',
-    subtitle: 'Export all credit/payment entries with party links & methods',
-  },
-  {
-    key: 'payments',
-    title: 'Payments / Cashbook CSV',
-    subtitle: 'Export all Cash In & Cash Out entries',
-  },
-  {
-    key: 'complete',
-    title: 'Complete Account Data CSV',
-    subtitle: 'Export summary, customers, transactions & payments',
-  },
-];
-
-const PERIODS: { key: Exclude<ExportPeriod, 'all'>; label: string }[] = [
-  { key: 'today', label: 'Today' },
-  { key: 'weekly', label: 'Weekly' },
-  { key: 'monthly', label: 'Monthly' },
-  { key: 'yearly', label: 'Yearly' },
-];
-
-const REPORT_SCOPES: { key: PdfReportScope; label: string }[] = [
-  { key: 'parties', label: 'Parties Only' },
-  { key: 'cashbook', label: 'Cashbook Only' },
-  { key: 'all', label: 'Both (Separate)' },
-];
+import { CsvEntityType, ExportPeriod, ReportFilterSpec } from '@/types/khatabook';
 
 export default function ExportDataScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
-  const { parties, transactions, cashbookEntries } = useLedger();
+  const { parties, customers, suppliers, sites, siteEntries, transactions } =
+    useLedger();
 
-  const [selectedPeriod, setSelectedPeriod] =
-    useState<Exclude<ExportPeriod, 'all'>>('monthly');
-  const [selectedScope, setSelectedScope] = useState<PdfReportScope>('all');
+  const [reportFilter, setReportFilter] = useState<ReportFilterSpec>({
+    scope: 'all_customers',
+  });
+
+  const csvOptions: {
+    key: CsvEntityType | 'complete';
+    title: string;
+    subtitle: string;
+  }[] = [
+    {
+      key: 'customers',
+      title: t('csvOptCustomersTitle'),
+      subtitle: t('csvOptCustomersSub'),
+    },
+    {
+      key: 'transactions',
+      title: t('csvOptTransactionsTitle'),
+      subtitle: t('csvOptTransactionsSub'),
+    },
+    {
+      key: 'complete',
+      title: t('csvOptCompleteTitle'),
+      subtitle: t('csvOptCompleteSub'),
+    },
+  ];
+
+  const periods: { key: ExportPeriod; label: string }[] = [
+    { key: 'today', label: t('periodToday') },
+    { key: 'weekly', label: t('periodWeekly') },
+    { key: 'monthly', label: t('periodMonthly') },
+    { key: 'yearly', label: t('periodYearly') },
+    { key: 'all', label: t('periodAllTime') },
+  ];
+
+  const [selectedPeriod, setSelectedPeriod] = useState<ExportPeriod>('monthly');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<{
     type: 'success' | 'error';
@@ -71,10 +68,17 @@ export default function ExportDataScreen() {
   }
 
   const countFor = (key: CsvEntityType | 'complete') => {
-    if (key === 'customers') return `${parties.length} records`;
-    if (key === 'transactions') return `${transactions.length} records`;
-    if (key === 'payments') return `${cashbookEntries.length} records`;
-    return `${parties.length + transactions.length + cashbookEntries.length} total records`;
+    if (key === 'customers') return t('recordsCount', { count: parties.length });
+    if (key === 'transactions') {
+      return t('recordsCount', { count: transactions.length });
+    }
+    return t('totalRecordsCount', {
+      count:
+        parties.length +
+        transactions.length +
+        sites.length +
+        siteEntries.length,
+    });
   };
 
   const handleExportCsv = async (key: CsvEntityType | 'complete') => {
@@ -84,12 +88,12 @@ export default function ExportDataScreen() {
       const { filename } = await exportEntityCsv(user, key);
       setStatus({
         type: 'success',
-        text: `Shared / downloaded ${filename}`,
+        text: t('sharedDownloadedMsg', { filename }),
       });
     } catch (err) {
       setStatus({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Export failed.',
+        text: err instanceof Error ? err.message : t('errExportFailed'),
       });
     } finally {
       setBusyKey(null);
@@ -97,23 +101,36 @@ export default function ExportDataScreen() {
   };
 
   const handleExportReport = async (format: 'pdf' | 'csv') => {
-    setBusyKey(`report-${format}`);
     setStatus(null);
+    if (reportFilter.scope === 'customer' && !reportFilter.partyId) {
+      setStatus({ type: 'error', text: t('selectCustomerForReport') });
+      return;
+    }
+    if (reportFilter.scope === 'supplier' && !reportFilter.partyId) {
+      setStatus({ type: 'error', text: t('selectSupplierForReport') });
+      return;
+    }
+    if (reportFilter.scope === 'site' && !reportFilter.siteId) {
+      setStatus({ type: 'error', text: t('selectSiteForReport') });
+      return;
+    }
+
+    setBusyKey(`report-${format}`);
     try {
       const { filename } = await exportReportFile(
         user,
         format,
         selectedPeriod,
-        selectedScope
+        reportFilter
       );
       setStatus({
         type: 'success',
-        text: `Shared / downloaded ${filename}`,
+        text: t('sharedDownloadedMsg', { filename }),
       });
     } catch (err) {
       setStatus({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Report export failed.',
+        text: err instanceof Error ? err.message : t('errReportExportFailed'),
       });
     } finally {
       setBusyKey(null);
@@ -123,13 +140,17 @@ export default function ExportDataScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Export Reports"
-        subtitle="Share real CSV or PDF files via WhatsApp, Gmail & more"
+        title={t('exportReportsTitle')}
+        subtitle={t('exportReportsSubtitle')}
         showBack
         fallbackHref="/(tabs)/profile"
       />
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, Spacing.five) },
+        ]}>
         <View style={styles.container}>
           {status ? (
             <View
@@ -154,14 +175,14 @@ export default function ExportDataScreen() {
 
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>
-              Share Data CSV Files
+              {t('shareDataCsvFiles')}
             </Text>
             <View
               style={[
                 styles.card,
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
-              {CSV_OPTIONS.map((opt, idx) => {
+              {csvOptions.map((opt, idx) => {
                 const isBusy = busyKey === opt.key;
                 return (
                   <Pressable
@@ -188,7 +209,7 @@ export default function ExportDataScreen() {
                       ]}>
                       <AppIcon name="excel" size={16} color={theme.get} />
                       <Text style={[styles.shareText, { color: theme.get }]}>
-                        {isBusy ? '...' : 'Share CSV'}
+                        {isBusy ? '...' : t('shareCsvBtn')}
                       </Text>
                     </View>
                   </Pressable>
@@ -199,48 +220,25 @@ export default function ExportDataScreen() {
 
           <View style={styles.section}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>
-              Period Business Report (PDF / CSV)
+              {t('periodBusinessReport')}
             </Text>
+            <ReportFilterBar
+              value={reportFilter}
+              onChange={(next) => {
+                setReportFilter(next);
+                setStatus(null);
+              }}
+              customers={customers}
+              suppliers={suppliers}
+              sites={sites}
+            />
             <View
               style={[
                 styles.periodCard,
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <View style={styles.periodRow}>
-                {REPORT_SCOPES.map((s) => {
-                  const active = selectedScope === s.key;
-                  return (
-                    <Pressable
-                      key={s.key}
-                      onPress={() => setSelectedScope(s.key)}
-                      style={[
-                        styles.periodChip,
-                        {
-                          backgroundColor: active
-                            ? theme.primaryLight
-                            : theme.backgroundElement,
-                          borderWidth: 1,
-                          borderColor: active ? theme.primary : 'transparent',
-                        },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.periodChipText,
-                          {
-                            color: active
-                              ? theme.primary
-                              : theme.textSecondary,
-                          },
-                        ]}>
-                        {s.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={styles.periodRow}>
-                {PERIODS.map((p) => {
+                {periods.map((p) => {
                   const active = selectedPeriod === p.key;
                   return (
                     <Pressable
@@ -284,7 +282,7 @@ export default function ExportDataScreen() {
                   ]}>
                   <AppIcon name="pdf" size={18} color={theme.give} />
                   <Text style={[styles.exportBtnText, { color: theme.give }]}>
-                    {busyKey === 'report-pdf' ? 'Generating...' : 'Export PDF'}
+                    {busyKey === 'report-pdf' ? t('generating') : t('exportPdfBtn')}
                   </Text>
                 </Pressable>
 
@@ -301,7 +299,7 @@ export default function ExportDataScreen() {
                   ]}>
                   <AppIcon name="excel" size={18} color={theme.get} />
                   <Text style={[styles.exportBtnText, { color: theme.get }]}>
-                    {busyKey === 'report-csv' ? 'Generating...' : 'Export CSV'}
+                    {busyKey === 'report-csv' ? t('generating') : t('exportCsvBtn')}
                   </Text>
                 </Pressable>
               </View>
@@ -343,10 +341,11 @@ const styles = StyleSheet.create({
     padding: Spacing.three,
     gap: 10,
   },
-  rowLeft: { flex: 1, gap: 2 },
+  rowLeft: { flex: 1, minWidth: 0, gap: 2 },
   rowTitle: { fontSize: 15, fontWeight: '600' },
   rowSub: { fontSize: 12 },
   sharePill: {
+    flexShrink: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -368,16 +367,18 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
   },
   periodChipText: { fontSize: 13, fontWeight: '700' },
-  exportBtns: { flexDirection: 'row', gap: 10 },
+  exportBtns: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   exportBtn: {
     flex: 1,
+    minWidth: 130,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     borderWidth: 1,
     borderRadius: Radius.md,
+    paddingHorizontal: 10,
     paddingVertical: 12,
   },
-  exportBtnText: { fontSize: 14, fontWeight: '700' },
+  exportBtnText: { flexShrink: 1, fontSize: 14, fontWeight: '700' },
 });

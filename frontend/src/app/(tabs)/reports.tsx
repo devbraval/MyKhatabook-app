@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -10,57 +10,61 @@ import {
   View,
 } from 'react-native';
 
-import { ReportCharts } from '@/components/khatabook/ReportCharts';
+import { ReportFilterBar } from '@/components/khatabook/ReportFilterBar';
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { SummaryCard } from '@/components/khatabook/SummaryCard';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { useTheme } from '@/hooks/use-theme';
 import { exportReportFile } from '@/services/exportService';
-import { ExportPeriod } from '@/types/khatabook';
+import { ExportPeriod, ReportFilterSpec } from '@/types/khatabook';
 import {
   formatCurrency,
   formatPaymentMethod,
   formatShortDate,
+  formatSignedCurrency,
 } from '@/utils/format';
+import { buildScopedReportData } from '@/utils/ledgerAnalytics';
 
 type ExportFormat = 'pdf' | 'csv';
-type ReportTab = 'parties' | 'cashbook';
-
-const EXPORT_PERIOD_OPTIONS: {
-  key: Exclude<ExportPeriod, 'all'>;
-  label: string;
-  description: string;
-}[] = [
-  { key: 'today', label: 'Today', description: "Today's transactions & cashbook" },
-  { key: 'weekly', label: 'Weekly', description: 'Last 7 days report' },
-  { key: 'monthly', label: 'Monthly', description: 'Current month report' },
-  { key: 'yearly', label: 'Yearly', description: 'Current year report' },
-];
 
 export default function ReportsScreen() {
   const theme = useTheme();
   const router = useRouter();
   const { user } = useAuth();
+  const { language, t } = useLanguage();
+
+  const exportPeriodOptions: {
+    key: ExportPeriod;
+    label: string;
+    description: string;
+  }[] = [
+    { key: 'today', label: t('periodToday'), description: t('periodTodayDesc') },
+    { key: 'weekly', label: t('periodWeekly'), description: t('periodWeeklyDesc') },
+    { key: 'monthly', label: t('periodMonthly'), description: t('periodMonthlyDesc') },
+    { key: 'yearly', label: t('periodYearly'), description: t('periodYearlyDesc') },
+    { key: 'all', label: t('periodAllTime'), description: t('periodAllTimeDesc') },
+  ];
+
   const {
+    parties,
+    customers,
+    suppliers,
     transactions,
-    cashbookEntries,
-    totals,
-    cashbookTotals,
-    partyPaymentMethodBreakdown,
-    cashbookPaymentMethodBreakdown,
-    partyMonthlyBreakdown,
-    cashbookMonthlyBreakdown,
-    frequentParties,
-    pendingReceivables,
+    sites,
+    siteEntries,
     isLoading,
     refreshLedger,
     getPartyById,
+    getSiteById,
   } = useLedger();
 
-  const [activeTab, setActiveTab] = useState<ReportTab>('parties');
+  const [reportFilter, setReportFilter] = useState<ReportFilterSpec>({
+    scope: 'all_customers',
+  });
   const [pendingFormat, setPendingFormat] = useState<ExportFormat | null>(null);
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(
     null
@@ -76,9 +80,43 @@ export default function ReportsScreen() {
     }, [refreshLedger])
   );
 
+  const scoped = useMemo(
+    () =>
+      buildScopedReportData({
+        filter: reportFilter,
+        parties,
+        transactions,
+        sites,
+        siteEntries,
+      }),
+    [reportFilter, parties, transactions, sites, siteEntries]
+  );
+
+  const validateSelectedFilter = (): boolean => {
+    if (reportFilter.scope === 'customer' && !reportFilter.partyId) {
+      setStatusMessage({ type: 'error', text: t('selectCustomerForReport') });
+      return false;
+    }
+    if (reportFilter.scope === 'supplier' && !reportFilter.partyId) {
+      setStatusMessage({ type: 'error', text: t('selectSupplierForReport') });
+      return false;
+    }
+    if (reportFilter.scope === 'site' && !reportFilter.siteId) {
+      setStatusMessage({ type: 'error', text: t('selectSiteForReport') });
+      return false;
+    }
+    return true;
+  };
+
+  const handleOpenExport = (format: ExportFormat) => {
+    setStatusMessage(null);
+    if (!validateSelectedFilter()) return;
+    setPendingFormat(format);
+  };
+
   const handleExport = async (
     format: ExportFormat,
-    period: Exclude<ExportPeriod, 'all'>
+    period: ExportPeriod
   ) => {
     if (!user) return;
     setPendingFormat(null);
@@ -90,16 +128,18 @@ export default function ReportsScreen() {
         user,
         format,
         period,
-        activeTab
+        reportFilter
       );
       const periodLabel =
-        EXPORT_PERIOD_OPTIONS.find((p) => p.key === period)?.label ?? period;
+        exportPeriodOptions.find((p) => p.key === period)?.label ?? period;
 
       setStatusMessage({
         type: 'success',
-        text: `${activeTab === 'parties' ? 'Parties' : 'Cashbook'} ${periodLabel} ${
-          format === 'pdf' ? 'PDF' : 'CSV / Excel'
-        } ready (${filename}).`,
+        text: t('reportReadyMsg', {
+          period: periodLabel,
+          format: format === 'pdf' ? 'PDF' : t('csvExcel'),
+          filename,
+        }),
       });
     } catch (err) {
       setStatusMessage({
@@ -107,32 +147,67 @@ export default function ReportsScreen() {
         text:
           err instanceof Error
             ? err.message
-            : `Unable to export ${format.toUpperCase()} report.`,
+            : t('errExportReport', { format: format.toUpperCase() }),
       });
     } finally {
       setExportingFormat(null);
     }
   };
 
-  const recentTransactions = [...transactions]
+  const recentTransactions = [...scoped.transactions]
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 10);
+    .slice(0, 5);
 
-  const recentCashbookEntries = [...cashbookEntries]
+  const recentSiteEntries = [...scoped.siteEntries]
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 10);
+    .slice(0, 5);
 
-  const isPartiesTab = activeTab === 'parties';
+  const previewDateSummary = scoped.dateWiseSummary.slice(0, 5);
+  const previewPendingReceivables = scoped.pendingReceivables.slice(0, 5);
+  const previewPendingPayables = scoped.pendingPayables.slice(0, 5);
+
+  const openSectionDetails = (
+    route:
+      | '/reports/date-summary'
+      | '/reports/pending-collections'
+      | '/reports/pending-payments'
+      | '/reports/site-bills'
+      | '/reports/recent-entries'
+  ) => {
+    router.push({
+      pathname: route,
+      params: {
+        scope: reportFilter.scope,
+        ...(reportFilter.partyId ? { partyId: reportFilter.partyId } : {}),
+        ...(reportFilter.siteId ? { siteId: reportFilter.siteId } : {}),
+      },
+    });
+  };
+
+  const showCustomerKpis =
+    reportFilter.scope === 'all' ||
+    reportFilter.scope === 'all_customers' ||
+    reportFilter.scope === 'customer' ||
+    reportFilter.scope === 'site';
+
+  const showSupplierKpi =
+    reportFilter.scope === 'all' ||
+    reportFilter.scope === 'all_suppliers' ||
+    reportFilter.scope === 'supplier';
+
+  const showSitesKpi =
+    reportFilter.scope === 'all' ||
+    reportFilter.scope === 'site' ||
+    reportFilter.scope === 'all_customers' ||
+    reportFilter.scope === 'customer' ||
+    reportFilter.scope === 'all_suppliers' ||
+    reportFilter.scope === 'supplier';
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Reports & Summary"
-        subtitle={
-          isPartiesTab
-            ? `${transactions.length} party transactions • Offline`
-            : `${cashbookEntries.length} cashbook entries • Offline`
-        }
+        title={t('reportsAndSummary')}
+        subtitle={`${scoped.scopeLabel} • ${scoped.transactions.length} entries`}
       />
 
       <ScrollView
@@ -146,56 +221,33 @@ export default function ReportsScreen() {
           />
         }>
         <View style={styles.container}>
-          <View
-            style={[
-              styles.tabBar,
-              { backgroundColor: theme.surface, borderColor: theme.border },
-            ]}>
-            {(
-              [
-                { key: 'parties', label: 'Parties Report' },
-                { key: 'cashbook', label: 'Cashbook Report' },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.key;
-              return (
-                <Pressable
-                  key={tab.key}
-                  onPress={() => setActiveTab(tab.key)}
-                  style={[
-                    styles.tabBtn,
-                    active && { backgroundColor: theme.primary },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.tabBtnText,
-                      {
-                        color: active ? theme.primaryText : theme.textSecondary,
-                      },
-                    ]}>
-                    {tab.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <ReportFilterBar
+            value={reportFilter}
+            onChange={(next) => {
+              setReportFilter(next);
+              setStatusMessage(null);
+            }}
+            customers={customers}
+            suppliers={suppliers}
+            sites={sites}
+          />
 
-          {isPartiesTab ? (
+          {showCustomerKpis ? (
             <SummaryCard
-              leftLabel="Customer Receivable"
-              leftAmount={totals.youWillGet}
+              leftLabel={t('customerReceivable')}
+              leftAmount={scoped.summary.youWillGet}
               leftTone="get"
-              rightLabel="Total Payable"
-              rightAmount={totals.youWillGive}
+              rightLabel={t('totalPayable')}
+              rightAmount={scoped.summary.youWillGive}
               rightTone="give"
             />
           ) : (
             <SummaryCard
-              leftLabel="Total Cash In"
-              leftAmount={cashbookTotals.totalIn}
+              leftLabel={t('advancePaid')}
+              leftAmount={scoped.summary.totalPaidToSuppliers}
               leftTone="get"
-              rightLabel="Total Cash Out"
-              rightAmount={cashbookTotals.totalOut}
+              rightLabel={t('totalPayable')}
+              rightAmount={scoped.summary.youWillGive}
               rightTone="give"
             />
           )}
@@ -215,18 +267,16 @@ export default function ReportsScreen() {
               </View>
               <View style={styles.exportHeader}>
                 <Text style={[styles.exportTitle, { color: theme.text }]}>
-                  {isPartiesTab
-                    ? 'Export & Share Parties Report'
-                    : 'Export & Share Cashbook Report'}
+                  {t('exportShareReport')}
                 </Text>
                 <Text style={[styles.exportSub, { color: theme.textSecondary }]}>
-                  Choose Today, Weekly, Monthly, or Yearly via WhatsApp or PDF
+                  {t('exportShareReportSub')}
                 </Text>
               </View>
             </View>
             <View style={styles.exportBtns}>
               <Pressable
-                onPress={() => setPendingFormat('pdf')}
+                onPress={() => handleOpenExport('pdf')}
                 disabled={exportingFormat !== null}
                 style={({ pressed }) => [
                   styles.exportBtn,
@@ -241,17 +291,23 @@ export default function ReportsScreen() {
                   <AppIcon name="pdf" size={16} color={theme.give} />
                 </View>
                 <View style={styles.exportBtnMeta}>
-                  <Text style={[styles.exportBtnText, { color: theme.give }]}>
-                    {exportingFormat === 'pdf' ? 'Creating...' : 'PDF Report'}
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                    style={[styles.exportBtnText, { color: theme.give }]}>
+                    {exportingFormat === 'pdf' ? t('creating') : t('pdfReport')}
                   </Text>
-                  <Text style={[styles.exportBtnHint, { color: theme.textSecondary }]}>
-                    Styled statement
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.exportBtnHint, { color: theme.textSecondary }]}>
+                    {t('styledStatement')}
                   </Text>
                 </View>
               </Pressable>
 
               <Pressable
-                onPress={() => setPendingFormat('csv')}
+                onPress={() => handleOpenExport('csv')}
                 disabled={exportingFormat !== null}
                 style={({ pressed }) => [
                   styles.exportBtn,
@@ -266,11 +322,17 @@ export default function ReportsScreen() {
                   <AppIcon name="excel" size={16} color={theme.get} />
                 </View>
                 <View style={styles.exportBtnMeta}>
-                  <Text style={[styles.exportBtnText, { color: theme.get }]}>
-                    {exportingFormat === 'csv' ? 'Creating...' : 'CSV / Excel'}
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                    style={[styles.exportBtnText, { color: theme.get }]}>
+                    {exportingFormat === 'csv' ? t('creating') : t('csvExcel')}
                   </Text>
-                  <Text style={[styles.exportBtnHint, { color: theme.textSecondary }]}>
-                    Shareable sheet
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.exportBtnHint, { color: theme.textSecondary }]}>
+                    {t('shareableSheet')}
                   </Text>
                 </View>
               </Pressable>
@@ -303,224 +365,610 @@ export default function ReportsScreen() {
             </View>
           ) : null}
 
-          {isPartiesTab ? (
-            <>
+          {showSupplierKpi ? (
+            <View
+              style={[
+                styles.netBanner,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.netLabel, { color: theme.textSecondary }]}>
+                  {t('totalPaidToSuppliers')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[styles.netAmount, { color: theme.primary }]}>
+                  {formatCurrency(scoped.summary.totalPaidToSuppliers)}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: '/(tabs)/parties',
+                    params: { segment: 'supplier' },
+                  })
+                }
+                style={[styles.netPill, { backgroundColor: theme.primaryLight }]}>
+                <Text style={[styles.netPillText, { color: theme.primary }]}>
+                  {t('viewSuppliers')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {showSitesKpi ? (
+            <Pressable
+              onPress={() => router.push('/(tabs)/sites')}
+              style={[
+                styles.netBanner,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.netLabel, { color: theme.textSecondary }]}>
+                  {t('builderSitesTotal', {
+                    count: scoped.sites.length,
+                    unit:
+                      scoped.sites.length === 1
+                        ? t('siteSingular')
+                        : t('sitePlural'),
+                  })}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[
+                    styles.netAmount,
+                    {
+                      color:
+                        scoped.sitesTotalAmount > 0
+                          ? theme.get
+                          : scoped.sitesTotalAmount < 0
+                            ? theme.give
+                            : theme.text,
+                    },
+                  ]}>
+                  {formatSignedCurrency(scoped.sitesTotalAmount)}
+                </Text>
+              </View>
+              <View
+                style={[styles.netPill, { backgroundColor: theme.primaryLight }]}>
+                <Text style={[styles.netPillText, { color: theme.primary }]}>
+                  {t('viewSites')}
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
+
+          {/* Total Getting / Giving & Total Net Sum Card */}
+          <View
+            style={[
+              styles.netSummaryCard,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}>
+            <View style={styles.netSummaryRow}>
+              <View style={styles.netSummaryCell}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.netCellLabel, { color: theme.textSecondary }]}>
+                  {reportFilter.scope === 'all_suppliers' ||
+                  reportFilter.scope === 'supplier'
+                    ? t('paymentLabel')
+                    : t('gettingCol')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  style={[styles.netCellValue, { color: theme.get }]}>
+                  {formatCurrency(scoped.totalGetting)}
+                </Text>
+              </View>
+              <View style={[styles.vDivider, { backgroundColor: theme.border }]} />
+              <View style={styles.netSummaryCell}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.netCellLabel, { color: theme.textSecondary }]}>
+                  {reportFilter.scope === 'all_suppliers' ||
+                  reportFilter.scope === 'supplier'
+                    ? t('purchaseLabel')
+                    : t('givingCol')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  style={[styles.netCellValue, { color: theme.give }]}>
+                  {formatCurrency(scoped.totalGiving)}
+                </Text>
+              </View>
+              <View style={[styles.vDivider, { backgroundColor: theme.border }]} />
+              <View style={styles.netSummaryCell}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.netCellLabel, { color: theme.textSecondary }]}>
+                  {t('totalNetSumLabel')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                  style={[
+                    styles.netCellValue,
+                    {
+                      color:
+                        scoped.totalNetSum >= 0 ? theme.get : theme.give,
+                    },
+                  ]}>
+                  {scoped.totalNetSum >= 0 ? '+' : '-'}
+                  {formatCurrency(scoped.totalNetSum)}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Date-wise Getting & Giving Summary Table */}
+          <View style={styles.section}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                {t('dateWiseSummaryTitle')}
+              </Text>
+              <Pressable
+                onPress={() => openSectionDetails('/reports/date-summary')}
+                style={({ pressed }) => [
+                  styles.viewAllBtn,
+                  {
+                    backgroundColor: theme.primaryLight,
+                    opacity: pressed ? 0.75 : 1,
+                  },
+                ]}>
+                <Text style={[styles.viewAllText, { color: theme.primary }]}>
+                  {t('viewAll')} ({scoped.dateWiseSummary.length})
+                </Text>
+                <AppIcon name="chevronRight" size={14} color={theme.primary} />
+              </Pressable>
+            </View>
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}>
               <View
                 style={[
-                  styles.netBanner,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
+                  styles.tableHeaderRow,
+                  {
+                    backgroundColor: theme.backgroundElement,
+                    borderBottomColor: theme.border,
+                  },
                 ]}>
-                <View>
-                  <Text style={[styles.netLabel, { color: theme.textSecondary }]}>
-                    Total Paid to Suppliers
-                  </Text>
-                  <Text style={[styles.netAmount, { color: theme.primary }]}>
-                    {formatCurrency(totals.totalPaidToSuppliers)}
-                  </Text>
-                </View>
-                <View
-                  style={[styles.netPill, { backgroundColor: theme.primaryLight }]}>
-                  <Text style={[styles.netPillText, { color: theme.primary }]}>
-                    Supplier Payments
-                  </Text>
-                </View>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[
+                    styles.tableHeaderText,
+                    styles.colDate,
+                    { color: theme.textSecondary },
+                  ]}>
+                  {t('dateLabel')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[
+                    styles.tableHeaderText,
+                    styles.colNum,
+                    { color: theme.get },
+                  ]}>
+                  {reportFilter.scope === 'all_suppliers' ||
+                  reportFilter.scope === 'supplier'
+                    ? t('paymentLabel')
+                    : t('gettingCol')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[
+                    styles.tableHeaderText,
+                    styles.colNum,
+                    { color: theme.give },
+                  ]}>
+                  {reportFilter.scope === 'all_suppliers' ||
+                  reportFilter.scope === 'supplier'
+                    ? t('purchaseLabel')
+                    : t('givingCol')}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  style={[
+                    styles.tableHeaderText,
+                    styles.colNum,
+                    { color: theme.text },
+                  ]}>
+                  {t('netCol')}
+                </Text>
               </View>
 
-              <ReportCharts
-                mode="parties"
-                monthlyBreakdown={partyMonthlyBreakdown}
-                receivedBreakdown={partyPaymentMethodBreakdown.received}
-                paidBreakdown={partyPaymentMethodBreakdown.paid}
-                creditGivenBreakdown={partyPaymentMethodBreakdown.creditGiven}
-                frequentParties={frequentParties}
-              />
-
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Pending Collections ({pendingReceivables.length})
+              {scoped.dateWiseSummary.length === 0 ? (
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                  {t('noDateEntriesYet')}
                 </Text>
-                <View
-                  style={[
-                    styles.card,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}>
-                  {pendingReceivables.length === 0 ? (
-                    <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                      All customer balances are settled.
-                    </Text>
-                  ) : (
-                    pendingReceivables.map((party, idx) => (
-                      <Pressable
-                        key={party.id}
-                        onPress={() =>
-                          router.push({ pathname: '/party/[id]', params: { id: party.id } })
-                        }
+              ) : (
+                <>
+                  {previewDateSummary.map((day, idx) => (
+                    <View
+                      key={day.dateKey}
+                      style={[
+                        styles.tableRow,
+                        idx > 0 && {
+                          borderTopWidth: 1,
+                          borderTopColor: theme.border,
+                        },
+                      ]}>
+                      <Text
                         style={[
-                          styles.row,
-                          idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                        ]}>
-                        <View style={styles.rowLeft}>
-                          <Text style={[styles.rowTitle, { color: theme.text }]}>
-                            {party.name}
-                          </Text>
-                          <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
-                            +91 {party.phone}
-                          </Text>
-                        </View>
-                        <View style={styles.rowRight}>
-                          <Text style={[styles.rowAmount, { color: theme.get }]}>
-                            {formatCurrency(party.balance)}
-                          </Text>
-                          <AppIcon name="chevronRight" size={16} color={theme.textSecondary} />
-                        </View>
-                      </Pressable>
-                    ))
-                  )}
-                </View>
-              </View>
+                          styles.tableCellText,
+                          styles.colDate,
+                          { color: theme.text },
+                        ]}
+                        numberOfLines={1}>
+                        {formatShortDate(day.dateIso, language)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.tableCellNum,
+                          styles.colNum,
+                          { color: theme.get },
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.7}>
+                        {formatCurrency(day.getting)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.tableCellNum,
+                          styles.colNum,
+                          { color: theme.give },
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.7}>
+                        {formatCurrency(day.giving)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.tableCellNum,
+                          styles.colNum,
+                          { color: day.net >= 0 ? theme.get : theme.give },
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.7}>
+                        {day.net >= 0 ? '+' : '-'}
+                        {formatCurrency(day.net)}
+                      </Text>
+                    </View>
+                  ))}
 
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Recent Party Entries
-                </Text>
-                <View
-                  style={[
-                    styles.card,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}>
-                  {recentTransactions.length === 0 ? (
-                    <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                      No party transactions recorded yet.
-                    </Text>
-                  ) : (
-                    recentTransactions.map((tx, idx) => {
-                      const party = getPartyById(tx.partyId);
-                      const isGave = tx.type === 'gave';
-                      const isSupplier = party?.type === 'supplier';
-                      const label = isSupplier
-                        ? 'Paid '
-                        : isGave
-                          ? 'Gave '
-                          : 'Got ';
-                      const amountColor = isSupplier
-                        ? theme.primary
-                        : isGave
-                          ? theme.give
-                          : theme.get;
-
-                      return (
-                        <View
-                          key={tx.id}
-                          style={[
-                            styles.row,
-                            idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                          ]}>
-                          <View style={styles.rowLeft}>
-                            <Text style={[styles.rowTitle, { color: theme.text }]}>
-                              {party?.name ?? 'Party'}
-                            </Text>
-                            <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
-                              {formatShortDate(tx.date)} •{' '}
-                              {formatPaymentMethod(tx.paymentMethod)}
-                              {tx.note ? ` • ${tx.note}` : ''}
-                            </Text>
-                          </View>
-                          <Text style={[styles.rowAmount, { color: amountColor }]}>
-                            {label}
-                            {formatCurrency(tx.amount)}
-                          </Text>
-                        </View>
-                      );
-                    })
-                  )}
-                </View>
-              </View>
-            </>
-          ) : (
-            <>
-              <View
-                style={[
-                  styles.netBanner,
-                  { backgroundColor: theme.surface, borderColor: theme.border },
-                ]}>
-                <View>
-                  <Text style={[styles.netLabel, { color: theme.textSecondary }]}>
-                    Net Cash in Hand
-                  </Text>
-                  <Text
+                  <View
                     style={[
-                      styles.netAmount,
+                      styles.tableFooterRow,
                       {
-                        color:
-                          cashbookTotals.netCash >= 0 ? theme.get : theme.give,
+                        backgroundColor: theme.backgroundElement,
+                        borderTopColor: theme.border,
                       },
                     ]}>
-                    {formatCurrency(cashbookTotals.netCash)}
-                  </Text>
-                </View>
-                <View
-                  style={[styles.netPill, { backgroundColor: theme.primaryLight }]}>
-                  <Text style={[styles.netPillText, { color: theme.primary }]}>
-                    Cashbook Balance
-                  </Text>
-                </View>
-              </View>
-
-              <ReportCharts
-                mode="cashbook"
-                monthlyBreakdown={cashbookMonthlyBreakdown}
-                receivedBreakdown={cashbookPaymentMethodBreakdown.received}
-                paidBreakdown={cashbookPaymentMethodBreakdown.paid}
-              />
-
-              <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Recent Cashbook Entries
-                </Text>
-                <View
-                  style={[
-                    styles.card,
-                    { backgroundColor: theme.surface, borderColor: theme.border },
-                  ]}>
-                  {recentCashbookEntries.length === 0 ? (
-                    <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                      No cashbook entries recorded yet.
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.tableFooterText,
+                        styles.colDate,
+                        { color: theme.text },
+                      ]}>
+                      {t('totalSumRow')}
                     </Text>
-                  ) : (
-                    recentCashbookEntries.map((entry, idx) => {
-                      const isIn = entry.type === 'in';
-                      return (
-                        <View
-                          key={entry.id}
-                          style={[
-                            styles.row,
-                            idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                          ]}>
-                          <View style={styles.rowLeft}>
-                            <Text style={[styles.rowTitle, { color: theme.text }]}>
-                              {entry.note || (isIn ? 'Cash In' : 'Cash Out')}
-                            </Text>
-                            <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
-                              {formatShortDate(entry.date)} •{' '}
-                              {formatPaymentMethod(entry.paymentMode)}
-                            </Text>
-                          </View>
-                          <Text
-                            style={[
-                              styles.rowAmount,
-                              { color: isIn ? theme.get : theme.give },
-                            ]}>
-                            {isIn ? '+ ' : '- '}
-                            {formatCurrency(entry.amount)}
-                          </Text>
-                        </View>
-                      );
-                    })
-                  )}
-                </View>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.7}
+                      style={[
+                        styles.tableFooterNum,
+                        styles.colNum,
+                        { color: theme.get },
+                      ]}>
+                      {formatCurrency(scoped.totalGetting)}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.7}
+                      style={[
+                        styles.tableFooterNum,
+                        styles.colNum,
+                        { color: theme.give },
+                      ]}>
+                      {formatCurrency(scoped.totalGiving)}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.7}
+                      style={[
+                        styles.tableFooterNum,
+                        styles.colNum,
+                        {
+                          color:
+                            scoped.totalNetSum >= 0 ? theme.get : theme.give,
+                        },
+                      ]}>
+                      {scoped.totalNetSum >= 0 ? '+' : '-'}
+                      {formatCurrency(scoped.totalNetSum)}
+                    </Text>
+                  </View>
+                </>
+              )}
+            </View>
+          </View>
+
+          {[
+            ...(showCustomerKpis
+              ? [
+                  {
+                    key: 'collections' as const,
+                    title: t('pendingCollections', {
+                      count: scoped.pendingReceivables.length,
+                    }),
+                    totalCount: scoped.pendingReceivables.length,
+                    rows: previewPendingReceivables,
+                    route: '/reports/pending-collections' as const,
+                    amountColor: theme.get,
+                    emptyLabel: t('allBalancesSettled'),
+                    showPartyType: false,
+                  },
+                ]
+              : []),
+            ...(showSupplierKpi || showCustomerKpis
+              ? [
+                  {
+                    key: 'payments' as const,
+                    title: t('pendingPayments', {
+                      count: scoped.pendingPayables.length,
+                    }),
+                    totalCount: scoped.pendingPayables.length,
+                    rows: previewPendingPayables,
+                    route: '/reports/pending-payments' as const,
+                    amountColor: theme.give,
+                    emptyLabel: t('allPaymentsSettled'),
+                    showPartyType: true,
+                  },
+                ]
+              : []),
+          ].map((sec) => (
+            <View key={sec.key} style={styles.section}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                  {sec.title}
+                </Text>
+                <Pressable
+                  onPress={() => openSectionDetails(sec.route)}
+                  style={({ pressed }) => [
+                    styles.viewAllBtn,
+                    {
+                      backgroundColor: theme.primaryLight,
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.viewAllText, { color: theme.primary }]}>
+                    {t('viewAll')} ({sec.totalCount})
+                  </Text>
+                  <AppIcon name="chevronRight" size={14} color={theme.primary} />
+                </Pressable>
               </View>
-            </>
-          )}
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}>
+                {sec.rows.length === 0 ? (
+                  <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                    {sec.emptyLabel}
+                  </Text>
+                ) : (
+                  sec.rows.map((party, idx) => (
+                    <Pressable
+                      key={party.id}
+                      onPress={() =>
+                        router.push({ pathname: '/party/[id]', params: { id: party.id } })
+                      }
+                      style={[
+                        styles.row,
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                      ]}>
+                      <View style={styles.rowLeft}>
+                        <Text style={[styles.rowTitle, { color: theme.text }]}>
+                          {party.name}
+                        </Text>
+                        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+                          {sec.showPartyType
+                            ? `${party.type === 'supplier' ? t('supplierLabel') : t('customerLabel')} • +91 ${party.phone}`
+                            : `+91 ${party.phone}`}
+                        </Text>
+                      </View>
+                      <View style={styles.rowRight}>
+                        <Text style={[styles.rowAmount, { color: sec.amountColor }]}>
+                          {formatCurrency(party.balance)}
+                        </Text>
+                        <AppIcon name="chevronRight" size={16} color={theme.textSecondary} />
+                      </View>
+                    </Pressable>
+                  ))
+                )}
+              </View>
+            </View>
+          ))}
+
+          {showSitesKpi && scoped.siteEntries.length > 0 ? (
+            <View style={styles.section}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                  {t('siteBillsBreakdown', { count: scoped.siteEntries.length })}
+                </Text>
+                <Pressable
+                  onPress={() => openSectionDetails('/reports/site-bills')}
+                  style={({ pressed }) => [
+                    styles.viewAllBtn,
+                    {
+                      backgroundColor: theme.primaryLight,
+                      opacity: pressed ? 0.75 : 1,
+                    },
+                  ]}>
+                  <Text style={[styles.viewAllText, { color: theme.primary }]}>
+                    {t('viewAll')} ({scoped.siteEntries.length})
+                  </Text>
+                  <AppIcon name="chevronRight" size={14} color={theme.primary} />
+                </Pressable>
+              </View>
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}>
+                {recentSiteEntries.map((entry, idx) => {
+                  const s = getSiteById(entry.siteId);
+                  const cust = entry.customerId ? getPartyById(entry.customerId) : undefined;
+                  const isGot = entry.type === 'got';
+                  const isEntrySupplier = cust?.type === 'supplier';
+                  const entryColor = isEntrySupplier
+                    ? isGot
+                      ? theme.give
+                      : theme.get
+                    : isGot
+                      ? theme.get
+                      : theme.give;
+                  const entryPrefix = isEntrySupplier
+                    ? isGot
+                      ? `${t('purchaseLabel')} `
+                      : `${t('paymentLabel')} `
+                    : isGot
+                      ? t('gotPrefix')
+                      : t('gavePrefix');
+                  return (
+                    <View
+                      key={entry.id}
+                      style={[
+                        styles.row,
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                      ]}>
+                      <View style={styles.rowLeft}>
+                        <Text style={[styles.rowTitle, { color: theme.text }]}>
+                          {s?.name ?? t('sitesTitle')}
+                          {cust ? ` • ${cust.name}` : ''}
+                        </Text>
+                        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+                          {formatShortDate(entry.date, language)}
+                          {entry.note ? ` • ${entry.note}` : ''}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.rowAmount,
+                          { color: entryColor },
+                        ]}>
+                        {entryPrefix}
+                        {formatCurrency(entry.amount)}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          <View style={styles.section}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                {t('recentEntries')}
+              </Text>
+              <Pressable
+                onPress={() => openSectionDetails('/reports/recent-entries')}
+                style={({ pressed }) => [
+                  styles.viewAllBtn,
+                  {
+                    backgroundColor: theme.primaryLight,
+                    opacity: pressed ? 0.75 : 1,
+                  },
+                ]}>
+                <Text style={[styles.viewAllText, { color: theme.primary }]}>
+                  {t('viewAll')} ({scoped.transactions.length})
+                </Text>
+                <AppIcon name="chevronRight" size={14} color={theme.primary} />
+              </Pressable>
+            </View>
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}>
+              {recentTransactions.length === 0 ? (
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                  {t('noTransactionsRecordedYet')}
+                </Text>
+              ) : (
+                recentTransactions.map((tx, idx) => {
+                  const party = getPartyById(tx.partyId);
+                  const siteObj = tx.siteId ? getSiteById(tx.siteId) : undefined;
+                  const isGave = tx.type === 'gave';
+                  const isSupplier = party?.type === 'supplier';
+                  const label = isSupplier
+                    ? isGave
+                      ? `${t('paymentLabel')} `
+                      : `${t('purchaseLabel')} `
+                    : isGave
+                      ? t('gavePrefix')
+                      : t('gotPrefix');
+                  const amountColor = isSupplier
+                    ? isGave
+                      ? theme.get
+                      : theme.give
+                    : isGave
+                      ? theme.give
+                      : theme.get;
+
+                  return (
+                    <View
+                      key={tx.id}
+                      style={[
+                        styles.row,
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: theme.border },
+                      ]}>
+                      <View style={styles.rowLeft}>
+                        <Text style={[styles.rowTitle, { color: theme.text }]}>
+                          {party?.name ?? t('customerOrSupplierFallback')}
+                          {siteObj ? ` • ${siteObj.name}` : ''}
+                        </Text>
+                        <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
+                          {formatShortDate(tx.date, language)} •{' '}
+                          {formatPaymentMethod(tx.paymentMethod, language)}
+                          {tx.note ? ` • ${tx.note}` : ''}
+                        </Text>
+                      </View>
+                      <Text style={[styles.rowAmount, { color: amountColor }]}>
+                        {label}
+                        {formatCurrency(tx.amount)}
+                      </Text>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </View>
         </View>
       </ScrollView>
 
@@ -538,61 +986,67 @@ export default function ReportsScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}
             onPress={() => {}}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              Export {pendingFormat === 'pdf' ? 'PDF' : 'CSV / Excel'} Report
-            </Text>
-            <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
-              Select time range to generate and share your file
-            </Text>
-
-            <View style={styles.periodList}>
-              {EXPORT_PERIOD_OPTIONS.map((option) => (
-                <Pressable
-                  key={option.key}
-                  onPress={() => {
-                    if (pendingFormat) {
-                      handleExport(pendingFormat, option.key);
-                    }
-                  }}
-                  style={({ pressed }) => [
-                    styles.periodOption,
-                    {
-                      backgroundColor: theme.backgroundElement,
-                      borderColor: theme.border,
-                      opacity: pressed ? 0.75 : 1,
-                    },
-                  ]}>
-                  <View style={styles.periodInfo}>
-                    <Text style={[styles.periodTitle, { color: theme.text }]}>
-                      {option.label}
-                    </Text>
-                    <Text
-                      style={[styles.periodDesc, { color: theme.textSecondary }]}>
-                      {option.description}
-                    </Text>
-                  </View>
-                  <AppIcon
-                    name="download"
-                    size={18}
-                    color={pendingFormat === 'pdf' ? theme.give : theme.get}
-                  />
-                </Pressable>
-              ))}
-            </View>
-
-            <Pressable
-              onPress={() => setPendingFormat(null)}
-              style={({ pressed }) => [
-                styles.cancelBtn,
-                {
-                  borderColor: theme.border,
-                  opacity: pressed ? 0.7 : 1,
-                },
-              ]}>
-              <Text style={[styles.cancelText, { color: theme.textSecondary }]}>
-                Cancel
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalScrollContent}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>
+                {pendingFormat === 'pdf'
+                  ? t('exportPdfModalTitle')
+                  : t('exportCsvModalTitle')}
               </Text>
-            </Pressable>
+              <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
+                {scoped.scopeLabel} • {t('selectTimeRangeSub')}
+              </Text>
+
+              <View style={styles.periodList}>
+                {exportPeriodOptions.map((option) => (
+                  <Pressable
+                    key={option.key}
+                    onPress={() => {
+                      if (pendingFormat) {
+                        handleExport(pendingFormat, option.key);
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.periodOption,
+                      {
+                        backgroundColor: theme.backgroundElement,
+                        borderColor: theme.border,
+                        opacity: pressed ? 0.75 : 1,
+                      },
+                    ]}>
+                    <View style={styles.periodInfo}>
+                      <Text style={[styles.periodTitle, { color: theme.text }]}>
+                        {option.label}
+                      </Text>
+                      <Text
+                        style={[styles.periodDesc, { color: theme.textSecondary }]}>
+                        {option.description}
+                      </Text>
+                    </View>
+                    <AppIcon
+                      name="download"
+                      size={18}
+                      color={pendingFormat === 'pdf' ? theme.give : theme.get}
+                    />
+                  </Pressable>
+                ))}
+              </View>
+
+              <Pressable
+                onPress={() => setPendingFormat(null)}
+                style={({ pressed }) => [
+                  styles.cancelBtn,
+                  {
+                    borderColor: theme.border,
+                    opacity: pressed ? 0.7 : 1,
+                  },
+                ]}>
+                <Text style={[styles.cancelText, { color: theme.textSecondary }]}>
+                  {t('cancel')}
+                </Text>
+              </Pressable>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -669,19 +1123,22 @@ const styles = StyleSheet.create({
   },
   exportBtns: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
   },
   exportBtn: {
     flex: 1,
+    minWidth: 136,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     borderWidth: 1,
     borderRadius: Radius.md,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 11,
   },
   exportBtnIconWrap: {
+    flexShrink: 0,
     width: 30,
     height: 30,
     borderRadius: Radius.full,
@@ -690,6 +1147,7 @@ const styles = StyleSheet.create({
   },
   exportBtnMeta: {
     flex: 1,
+    minWidth: 0,
     gap: 1,
   },
   exportBtnText: {
@@ -711,8 +1169,10 @@ const styles = StyleSheet.create({
   },
   netBanner: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     borderWidth: 1,
     borderRadius: Radius.lg,
     padding: Spacing.three,
@@ -727,6 +1187,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   netPill: {
+    flexShrink: 0,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: Radius.full,
@@ -738,8 +1199,29 @@ const styles = StyleSheet.create({
   section: {
     gap: 6,
   },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   sectionTitle: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 16,
+    fontWeight: '700',
+  },
+  viewAllBtn: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  viewAllText: {
+    fontSize: 12,
     fontWeight: '700',
   },
   card: {
@@ -788,9 +1270,12 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 420,
+    maxHeight: '88%',
     borderWidth: 1,
     borderRadius: Radius.lg,
     padding: Spacing.three,
+  },
+  modalScrollContent: {
     gap: Spacing.two + 4,
   },
   modalTitle: {
@@ -834,5 +1319,85 @@ const styles = StyleSheet.create({
   cancelText: {
     fontSize: 14,
     fontWeight: '600',
+  },
+  netSummaryCard: {
+    borderWidth: 1,
+    borderRadius: Radius.lg,
+    paddingVertical: Spacing.three,
+    paddingHorizontal: Spacing.two,
+  },
+  netSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  netSummaryCell: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+  },
+  vDivider: {
+    width: 1,
+    height: 36,
+  },
+  netCellLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  netCellValue: {
+    fontSize: 15,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  tableHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.two + 4,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+  },
+  tableHeaderText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  tableRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.two + 4,
+    paddingVertical: 10,
+  },
+  tableCellText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  tableCellNum: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  tableFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.two + 4,
+    paddingVertical: 11,
+    borderTopWidth: 1,
+  },
+  tableFooterText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  tableFooterNum: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  colDate: {
+    flex: 1.25,
+    minWidth: 0,
+  },
+  colNum: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: 'right',
   },
 });

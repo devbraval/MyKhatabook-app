@@ -2,11 +2,13 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenHeader } from '@/components/khatabook/ScreenHeader';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { MaxContentWidth, Radius, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
+import { useLanguage } from '@/context/LanguageContext';
 import { useLedger } from '@/context/LedgerContext';
 import { useTheme } from '@/hooks/use-theme';
 import {
@@ -21,9 +23,10 @@ import { formatShortDate } from '@/utils/format';
 
 export default function BackupRestoreScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { language, t } = useLanguage();
   const { user, isAuthenticated } = useAuth();
-  const { parties, transactions, cashbookEntries, products, refreshLedger } =
-    useLedger();
+  const { parties, transactions, sites, siteEntries, refreshLedger } = useLedger();
 
   const [pickedName, setPickedName] = useState<string | null>(null);
   const [preview, setPreview] = useState<BackupPreviewResult | null>(null);
@@ -46,12 +49,12 @@ export default function BackupRestoreScreen() {
       const { filename } = await exportCompleteBackup(user);
       setStatus({
         type: 'success',
-        text: `ZIP backup created & ready to share (${filename}). Passwords and secrets are excluded.`,
+        text: t('zipCreatedReadyMsg', { filename }),
       });
     } catch (err) {
       setStatus({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Backup export failed.',
+        text: err instanceof Error ? err.message : t('errBackupExportFailed'),
       });
     } finally {
       setIsBusy(false);
@@ -79,12 +82,13 @@ export default function BackupRestoreScreen() {
       setPreview(parsed);
     } catch (err) {
       setPreview(null);
+      setPickedName(null);
       setStatus({
         type: 'error',
         text:
           err instanceof Error
             ? err.message
-            : 'Invalid or corrupted backup ZIP.',
+            : t('errInvalidBackupZip'),
       });
     } finally {
       setIsBusy(false);
@@ -99,10 +103,11 @@ export default function BackupRestoreScreen() {
       const result = await restoreBackupForUser(user.id, preview);
       setRestoreResult(result);
       setPreview(null);
+      setPickedName(null);
       await refreshLedger();
       setStatus({
         type: 'success',
-        text: 'Backup restored atomically into SQLite.',
+        text: t('backupRestoredMsg'),
       });
     } catch (err) {
       setStatus({
@@ -110,23 +115,42 @@ export default function BackupRestoreScreen() {
         text:
           err instanceof Error
             ? err.message
-            : 'Restore failed and was rolled back cleanly.',
+            : t('errRestoreRolledBack'),
       });
     } finally {
       setIsBusy(false);
     }
   };
 
+  const previewErrorMessages = preview
+    ? [
+        ...preview.customers.errors.map((e) => `[${t('typeCustomers')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+        ...preview.sites.errors.map((e) => `[${t('typeSites')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+        ...preview.transactions.errors.map((e) => `[${t('typeTransactions')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+        ...preview.siteEntries.errors.map((e) => `[${t('siteBillsLbl')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+        ...preview.payments.errors.map((e) => `[${t('paymentsLbl')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+        ...preview.products.errors.map((e) => `[${t('productsLbl')}] ${t('rowPrefix', { num: e.rowNumber, msg: e.message })}`),
+      ]
+    : [];
+
+  const attachmentCount = preview
+    ? Object.keys(preview.attachments ?? {}).length
+    : 0;
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <ScreenHeader
-        title="Backup & Restore"
-        subtitle="ZIP archive with CSVs & manifest (no passwords)"
+        title={t('backupRestoreTitle')}
+        subtitle={t('backupRestoreSubtitle')}
         showBack
         fallbackHref="/(tabs)/profile"
       />
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, Spacing.five) },
+        ]}>
         <View style={styles.container}>
           {status ? (
             <View
@@ -155,15 +179,18 @@ export default function BackupRestoreScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>
-              Export Complete Account Backup
+              {t('exportCompleteBackupCardTitle')}
             </Text>
             <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
-              Packages {parties.length} customers/suppliers, {transactions.length}{' '}
-              transactions, {cashbookEntries.length} payments, and {products.length}{' '}
-              products into a single ZIP file with manifest.json.
+              {t('exportCompleteBackupCardSub', {
+                parties: parties.length,
+                sites: sites.length,
+                transactions: transactions.length,
+                siteEntries: siteEntries.length,
+              })}
             </Text>
             <PrimaryButton
-              title={isBusy ? 'Processing...' : 'Export Complete Backup (.zip)'}
+              title={isBusy ? t('processing') : t('exportCompleteBackupZipBtn')}
               onPress={handleExportZip}
               disabled={isBusy}
             />
@@ -175,16 +202,16 @@ export default function BackupRestoreScreen() {
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
             <Text style={[styles.cardTitle, { color: theme.text }]}>
-              Restore Backup from ZIP
+              {t('restoreBackupFromZipTitle')}
             </Text>
             <Text style={[styles.cardSub, { color: theme.textSecondary }]}>
-              Select a MyKhata ZIP backup from Downloads, WhatsApp, or device storage. Validation runs before restoring inside an atomic SQLite transaction.
+              {t('restoreBackupFromZipSub')}
             </Text>
             <PrimaryButton
               title={
                 pickedName
-                  ? `Selected: ${pickedName} (Pick Another)`
-                  : 'Select Backup ZIP File'
+                  ? t('selectedPickAnother', { name: pickedName })
+                  : t('selectBackupZipBtn')
               }
               variant="outline"
               onPress={handlePickBackupZip}
@@ -199,22 +226,46 @@ export default function BackupRestoreScreen() {
                 { backgroundColor: theme.getLight, borderColor: theme.get },
               ]}>
               <Text style={[styles.cardTitle, { color: theme.get }]}>
-                Restore Summary
+                {t('restoreSummaryTitle')}
               </Text>
               <Text style={[styles.statText, { color: theme.text }]}>
-                Customers/Suppliers imported: {restoreResult.imported.customers}
+                {t('customersSuppliersImported', {
+                  count: restoreResult.imported.customers,
+                })}
               </Text>
               <Text style={[styles.statText, { color: theme.text }]}>
-                Transactions imported: {restoreResult.imported.transactions}
+                {t('sitesImported', {
+                  count: restoreResult.imported.sites,
+                })}
               </Text>
               <Text style={[styles.statText, { color: theme.text }]}>
-                Payments imported: {restoreResult.imported.payments}
+                {t('transactionsImported', {
+                  count: restoreResult.imported.transactions,
+                })}
               </Text>
               <Text style={[styles.statText, { color: theme.text }]}>
-                Products imported: {restoreResult.imported.products}
+                {t('siteBillsImported', {
+                  count: restoreResult.imported.siteEntries,
+                })}
               </Text>
+              {restoreResult.imported.payments > 0 ? (
+                <Text style={[styles.statText, { color: theme.text }]}>
+                  {t('paymentsImported', {
+                    count: restoreResult.imported.payments,
+                  })}
+                </Text>
+              ) : null}
+              {restoreResult.imported.products > 0 ? (
+                <Text style={[styles.statText, { color: theme.text }]}>
+                  {t('productsImported', {
+                    count: restoreResult.imported.products,
+                  })}
+                </Text>
+              ) : null}
               <Text style={[styles.statText, { color: theme.textSecondary }]}>
-                Duplicates skipped: {restoreResult.skippedDuplicates}
+                {t('duplicatesSkipped', {
+                  count: restoreResult.skippedDuplicates,
+                })}
               </Text>
             </View>
           ) : null}
@@ -226,14 +277,18 @@ export default function BackupRestoreScreen() {
                 { backgroundColor: theme.surface, borderColor: theme.border },
               ]}>
               <Text style={[styles.cardTitle, { color: theme.text }]}>
-                Validated Backup Preview
+                {t('validatedBackupPreview')}
               </Text>
               <Text style={[styles.statText, { color: theme.textSecondary }]}>
-                Source Business: {preview.manifest.businessName} (
-                {preview.manifest.ownerName})
+                {t('sourceBusinessLabel', {
+                  business: preview.manifest.businessName,
+                  owner: preview.manifest.ownerName,
+                })}
               </Text>
               <Text style={[styles.statText, { color: theme.textSecondary }]}>
-                Exported: {formatShortDate(preview.manifest.exportedAt)}
+                {t('exportedLabel', {
+                  date: formatShortDate(preview.manifest.exportedAt, language),
+                })}
               </Text>
 
               <View style={styles.previewGrid}>
@@ -242,7 +297,15 @@ export default function BackupRestoreScreen() {
                     {preview.customers.validCount}
                   </Text>
                   <Text style={[styles.gridLbl, { color: theme.textSecondary }]}>
-                    Customers
+                    {t('typeCustomers')}
+                  </Text>
+                </View>
+                <View style={styles.gridItem}>
+                  <Text style={[styles.gridNum, { color: theme.primary }]}>
+                    {preview.sites.validCount}
+                  </Text>
+                  <Text style={[styles.gridLbl, { color: theme.textSecondary }]}>
+                    {t('typeSites')}
                   </Text>
                 </View>
                 <View style={styles.gridItem}>
@@ -250,37 +313,49 @@ export default function BackupRestoreScreen() {
                     {preview.transactions.validCount}
                   </Text>
                   <Text style={[styles.gridLbl, { color: theme.textSecondary }]}>
-                    Transactions
+                    {t('typeTransactions')}
                   </Text>
                 </View>
                 <View style={styles.gridItem}>
                   <Text style={[styles.gridNum, { color: theme.primary }]}>
-                    {preview.payments.validCount}
+                    {preview.siteEntries.validCount}
                   </Text>
                   <Text style={[styles.gridLbl, { color: theme.textSecondary }]}>
-                    Payments
-                  </Text>
-                </View>
-                <View style={styles.gridItem}>
-                  <Text style={[styles.gridNum, { color: theme.primary }]}>
-                    {preview.products.validCount}
-                  </Text>
-                  <Text style={[styles.gridLbl, { color: theme.textSecondary }]}>
-                    Products
+                    {t('siteBillsLbl')}
                   </Text>
                 </View>
               </View>
 
+              {attachmentCount > 0 ? (
+                <Text style={[styles.statText, { color: theme.primary }]}>
+                  {t('attachmentsIncluded', { count: attachmentCount })}
+                </Text>
+              ) : null}
+
               <Text style={[styles.statText, { color: theme.textSecondary }]}>
-                Duplicates to skip: {preview.totalSkippedDuplicates} • Validation errors:{' '}
-                {preview.totalErrors}
+                {t('duplicatesErrorsLine', {
+                  dups: preview.totalSkippedDuplicates,
+                  errs: preview.totalErrors,
+                })}
               </Text>
+
+              {previewErrorMessages.length > 0 ? (
+                <View style={styles.errorList}>
+                  {previewErrorMessages.slice(0, 5).map((msg, idx) => (
+                    <Text
+                      key={idx}
+                      style={[styles.errorLine, { color: theme.give }]}>
+                      • {msg}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
 
               <PrimaryButton
                 title={
                   preview.totalToImport > 0
-                    ? `Restore ${preview.totalToImport} Record(s)`
-                    : 'All Backup Records Already Exist'
+                    ? t('restoreRecordsBtn', { count: preview.totalToImport })
+                    : t('allBackupRecordsExist')
                 }
                 onPress={handleConfirmRestore}
                 disabled={isBusy || preview.totalToImport === 0}
@@ -322,7 +397,9 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 6,
   },
-  gridItem: { flex: 1, alignItems: 'center', gap: 2 },
+  gridItem: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2 },
   gridNum: { fontSize: 18, fontWeight: '800' },
-  gridLbl: { fontSize: 11 },
+  gridLbl: { fontSize: 11, textAlign: 'center' },
+  errorList: { gap: 4, paddingTop: 4 },
+  errorLine: { fontSize: 12, fontWeight: '500' },
 });

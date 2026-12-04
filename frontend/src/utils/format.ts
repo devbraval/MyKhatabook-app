@@ -1,3 +1,4 @@
+import { AppLanguage, TRANSLATIONS, translate } from '@/i18n/translations';
 import { PaymentMethod } from '@/types/khatabook';
 
 export const PAYMENT_METHODS: { key: PaymentMethod; label: string }[] = [
@@ -8,20 +9,30 @@ export const PAYMENT_METHODS: { key: PaymentMethod; label: string }[] = [
   { key: 'other', label: 'Other' },
 ];
 
-export function formatPaymentMethod(method?: string): string {
+function getIntlLocale(lang: AppLanguage): string {
+  if (lang === 'gu') return 'gu-IN';
+  if (lang === 'hi') return 'hi-IN';
+  return 'en-IN';
+}
+
+export function formatPaymentMethod(
+  method?: string,
+  lang: AppLanguage = 'en'
+): string {
+  const dict = TRANSLATIONS[lang] ?? TRANSLATIONS.en;
   switch (method) {
     case 'upi':
     case 'online':
-      return 'UPI';
+      return dict.pmUpi;
     case 'net_banking':
-      return 'Net Banking';
+      return dict.pmNetBanking;
     case 'card':
-      return 'Card';
+      return dict.pmCard;
     case 'other':
-      return 'Other';
+      return dict.pmOther;
     case 'cash':
     default:
-      return 'Cash';
+      return dict.pmCash;
   }
 }
 
@@ -33,29 +44,40 @@ export function formatCurrency(amount: number): string {
   return `₹${formatted}`;
 }
 
-export function formatShortDate(isoDate: string): string {
+export function formatSignedCurrency(amount: number): string {
+  const prefix = amount > 0 ? '+' : amount < 0 ? '-' : '';
+  return `${prefix}${formatCurrency(amount)}`;
+}
+
+export function formatShortDate(
+  isoDate: string,
+  lang: AppLanguage = 'en'
+): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) {
     return isoDate;
   }
-  return date.toLocaleDateString('en-IN', {
+  return date.toLocaleDateString(getIntlLocale(lang), {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   });
 }
 
-export function formatRelativeTime(isoDate: string): string {
+export function formatRelativeTime(
+  isoDate: string,
+  lang: AppLanguage = 'en'
+): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) {
     return '';
   }
   const diffMs = Date.now() - date.getTime();
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 7) return `${diffDays} days ago`;
-  return formatShortDate(isoDate);
+  if (diffDays <= 0) return translate(lang, 'today');
+  if (diffDays === 1) return translate(lang, 'yesterday');
+  if (diffDays < 7) return translate(lang, 'daysAgo', { count: diffDays });
+  return formatShortDate(isoDate, lang);
 }
 
 export function getInitials(name: string): string {

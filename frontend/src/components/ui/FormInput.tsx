@@ -23,6 +23,7 @@ export function FormInput({
   prefix,
   style,
   onFocus,
+  disableFullscreenUI,
   ...rest
 }: FormInputProps) {
   const theme = useTheme();
@@ -53,6 +54,7 @@ export function FormInput({
         <TextInput
           ref={inputRef}
           placeholderTextColor={theme.textSecondary}
+          disableFullscreenUI={disableFullscreenUI ?? true}
           style={[styles.input, { color: theme.text }, style]}
           onFocus={handleFocus}
           {...rest}
